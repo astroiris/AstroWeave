@@ -80,6 +80,7 @@ class CameraFrame:
     header: fits.Header = field(default_factory=fits.Header)
     wcs: WCS | None = None
     bayer: str = ""
+    notice: str = ""
 
     def channels_at(self, x, y):
         if self.pixels.ndim == 3:
@@ -145,6 +146,23 @@ def prepare_frame(pixels, stretch="自动", header=None, *, bayer="", debayer=Tr
         raise ValueError("图像没有有效像素")
     minimum, maximum = float(np.min(finite)), float(np.max(finite))
     low, high = (minimum, maximum) if stretch == "线性" else np.percentile(finite, (1, 99.8))
+    digital = np.iinfo(pixels.dtype) if pixels.dtype.kind in "ui" else None
+    notice = ""
+    if digital and np.count_nonzero(finite >= digital.max * .99) >= finite.size * .99:
+        notice = "画面接近全幅饱和，请缩短曝光或降低增益"
+    if high <= low:
+        low, high = minimum, maximum
+    histogram_low, histogram_high = minimum, maximum
+    if minimum == maximum:
+        notice = notice or "画面没有可拉伸的明暗差"
+        if digital:
+            low, high = float(digital.min), float(digital.max)
+            histogram_low, histogram_high = low, high
+        else:
+            # Float images have no fixed digital range. Place a flat signal in the middle.
+            radius = max(1.0, abs(minimum) * .01)
+            low = histogram_low = minimum - radius
+            high = histogram_high = maximum + radius
     median = float(np.median(finite))
     display = bayer_rgb(pixels, pattern, (stride + 1) // 2) if pattern else sampled
     normalized = np.clip((display - low) / max(float(high-low), 1e-6), 0, 1)
@@ -155,11 +173,11 @@ def prepare_frame(pixels, stretch="自动", header=None, *, bayer="", debayer=Tr
     if shown.ndim == 3:
         shown = np.moveaxis(shown, 0, -1)
     shown = np.ascontiguousarray(shown[::-1])
-    bins = np.histogram(finite, 96, range=(minimum, max(maximum, minimum+1e-6)))[0]
+    bins = np.histogram(finite, 96, range=(histogram_low, histogram_high))[0]
     stats = (f"{width} × {height} px", str(bitpix), f"{np.mean(finite, dtype=np.float64):.2f}",
              f"{median:.2f}", f"{np.std(finite, dtype=np.float64):.2f}",
              f"{np.median(np.abs(finite-median)):.2f}", f"{minimum:.2f}", f"{maximum:.2f}")
-    return CameraFrame(pixels, shown, bins, stats, bitpix, header, celestial_wcs(header), pattern)
+    return CameraFrame(pixels, shown, bins, stats, bitpix, header, celestial_wcs(header), pattern, notice)
 
 
 def save_frame(payload, frame, options, exposure, filter_name, index):

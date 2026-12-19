@@ -4,16 +4,16 @@ from datetime import datetime
 from pathlib import Path
 from shutil import disk_usage
 
-from PyQt6.QtCore import QSettings, QUrl
+from PyQt6.QtCore import QSettings, QUrl, pyqtSignal
 from PyQt6.QtGui import QDesktopServices, QFont
 from PyQt6.QtWidgets import QCheckBox, QFileDialog, QLineEdit, QTabWidget, QWidget
 
-from .devices import filter_presets
+from .presets import DevicePresets, filter_presets
 from .exposure import DEFAULT_PATTERN, FORMATS, PREFIX, filename_preview
 from .site import SITE_FIELDS
 from .components import DriverOptions
 from .parameters import Parameter as P, add_fields, field_value, form_layout, watch
-from .ui import ACCENT, MUTED, button, column, label, panel, row, scrollable
+from .ui import ACCENT, MUTED, THEMES, ComboBox, button, column, label, panel, row, scrollable
 
 FILE_FIELDS = (
     P("save_images", "保存序列图像", True),
@@ -155,6 +155,8 @@ class Preferences(QWidget):
 
 
 class OptionsPage(QWidget):
+    theme_changed = pyqtSignal(str)
+
     def __init__(self, settings, session, current_exposure, atlas_changed, server_changed, preview_changed, connections):
         super().__init__()
         layout = column(self, (22, 17, 22, 16), 12)
@@ -192,5 +194,24 @@ class OptionsPage(QWidget):
         self.tabs.addTab(view, "星图显示")
         self.drivers = DriverOptions(settings, connections)
         self.tabs.addTab(scrollable(self.drivers), "驱动与组件")
+        self.presets = DevicePresets(settings, connections)
+        self.tabs.addTab(self.presets, "设备默认值")
+        appearance = QWidget()
+        appearance_layout = column(appearance, (13, 12, 13, 14), 8)
+        appearance_layout.addWidget(label("界面配色"))
+        self.theme = ComboBox()
+        self.theme.setAccessibleName("界面配色")
+        for key, caption in THEMES.items():
+            self.theme.addItem(caption, key)
+        self.theme.setCurrentIndex(max(0, self.theme.findData(settings.value("appearance/theme", "graphite"))))
+        def change_theme():
+            key = self.theme.currentData()
+            settings.setValue("appearance/theme", key)
+            settings.sync()
+            self.theme_changed.emit(key)
+        self.theme.currentIndexChanged.connect(change_theme)
+        appearance_layout.addWidget(self.theme)
+        appearance_layout.addStretch()
+        self.tabs.addTab(appearance, "外观")
         self.tabs.currentChanged.connect(lambda index: self.files.refresh() if index == 1 else None)
         layout.addWidget(self.tabs, 1)

@@ -1,20 +1,25 @@
 """Snapshot and ordered sequence workspaces."""
 
 import json
-from math import ceil, exp, floor, isfinite, log
+from math import isfinite
 
 import numpy as np
-from PyQt6.QtCore import QSettings, QSignalBlocker, Qt, pyqtSignal
+from PyQt6.QtCore import QSettings, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QImage, QPainter, QPen
-from PyQt6.QtWidgets import QDialog, QDialogButtonBox, QListWidget, QPlainTextEdit, QSlider, QTabWidget, QWidget
+from PyQt6.QtWidgets import QDialog, QDialogButtonBox, QListWidget, QPlainTextEdit, QTabWidget, QWidget
 
 from .capture_tools import PlatePage, PolarPage, VideoPage
+from .connections import server_address
 from .image_view import ImageCanvas
-from .devices import CAMERA_DEFAULTS, device_key, filter_presets
+from .presets import CAMERA_DEFAULTS, device_key, filter_presets
 from .exposure import PREFIX
+from .indi import EquipmentError, IndiClient
 from .observing import STEP_NAMES, rig_settings, run_steps
 from .options import output_settings
 from .parameters import BINNING, Parameter as P, field_value, form_layout, make_control, set_value
+from .plan_dialog import PlanDialog
+from .planning import local_time
+from .plates import center_and_scale
 from .ui import ACCENT, MUTED, ComboBox, button, column, label, panel, row, scrollable
 
 EXPOSURE = (
@@ -74,18 +79,16 @@ class Histogram(QWidget):
                 painter.drawLine(x, bottom-1, x, bottom-1-round(value*(bottom-6)))
 
 
-class CaptureSlider(QSlider):
-    def wheelEvent(self, event):
-        event.ignore()
-
-
 class Snapshot(QWidget):
     solve_requested = pyqtSignal()
+    batch_requested = pyqtSignal()
     new_exposure = pyqtSignal()
 
     def __init__(self, settings, session):
         super().__init__()
         self.settings, self.session = settings, session
+        self.solved_frame = None
+        self.solved_mount = None
         layout = row(self, (10, 10, 10, 10), 12)
         config = panel()
         config.setMinimumWidth(250)
@@ -93,29 +96,13 @@ class Snapshot(QWidget):
         controls.addWidget(label("单张曝光", 15, weight=QFont.Weight.DemiBold))
         form = form_layout()
         self.controls = {}
-        self.sliders = {}
         self.capture_limits = (None, None)
+        self.driver_slots = ()
         for parameter in EXPOSURE:
             value = settings.value(PREFIX + parameter.key, parameter.default, type=type(parameter.default))
-            control = make_control(parameter, value)
+            control = make_control(parameter, value, with_slider=parameter.key in ("exposure", "gain"))
             self.controls[parameter.key] = control
-            if parameter.key in ("exposure", "gain"):
-                slider = CaptureSlider(Qt.Orientation.Horizontal)
-                slider.setAccessibleName(parameter.name + "滑块")
-                slider.setMinimumWidth(52)
-                self.sliders[parameter.key] = slider
-                if parameter.key == "exposure":
-                    slider.setRange(0, 1000)
-                    slider.setToolTip("对数刻度，可在微秒与长曝光间快速调整")
-                fields = row(spacing=6)
-                fields.addWidget(slider, 1)
-                fields.addWidget(control)
-                form.addRow(label(parameter.name), fields)
-                slider.valueChanged.connect(lambda value, key=parameter.key: self.move_slider(key, value))
-                control.valueChanged.connect(lambda value, key=parameter.key: self.sync_slider(key, value))
-            else:
-                form.addRow(label(parameter.name), control)
-        self.set_camera_limits(None, None)
+            form.addRow(label(parameter.name), control)
         self.filter = ComboBox()
         self.filter.setAccessibleName("拍摄滤镜")
         form.addRow(label("滤镜"), self.filter)
@@ -132,10 +119,18 @@ class Snapshot(QWidget):
         self.stop.setEnabled(False)
         actions.addWidget(self.stop)
         controls.addLayout(actions)
+        self.enqueue = button("加入拍摄计划…")
+        self.enqueue.setToolTip("使用当前试拍参数创建一个曝光批次")
+        self.enqueue.clicked.connect(self.batch_requested)
+        controls.addWidget(self.enqueue)
         self.solve = button("解算当前图像")
         self.solve.setEnabled(False)
         self.solve.clicked.connect(self.solve_requested)
         controls.addWidget(self.solve)
+        self.sync = button("同步赤道仪坐标")
+        self.sync.clicked.connect(self.sync_mount)
+        self.refresh_sync()
+        controls.addWidget(self.sync)
         self.status = label("", 12, ACCENT)
         self.status.setWordWrap(True)
         controls.addWidget(self.status)
@@ -151,6 +146,10 @@ class Snapshot(QWidget):
         self.histogram = Histogram()
         self.preview_preferences()
         right.addWidget(self.histogram)
+        self.preview_notice = label("", 13, "#f3bc77")
+        self.preview_notice.setWordWrap(True)
+        self.preview_notice.hide()
+        right.addWidget(self.preview_notice)
         self.stats = label("", 12)
         self.stats.setWordWrap(True)
         right.addWidget(self.stats)
@@ -168,45 +167,16 @@ class Snapshot(QWidget):
         self.histogram.set_logarithmic(logarithmic)
 
     def set_camera_limits(self, exposure, gain):
-        if exposure and (not all(isfinite(value) for value in exposure) or exposure[1] < .000001):
-            exposure = None
-        if gain and (not all(isfinite(value) for value in gain) or not 0 <= gain[0] <= gain[1] <= 100000):
-            gain = None
         self.capture_limits = (exposure, gain)
-        low, high = exposure or (.000001, 3600)
-        self.controls["exposure"].setRange(max(.000001, low), high)
-        gain_min, gain_max = gain or (0, 2000)
-        with QSignalBlocker(self.sliders["gain"]):
-            self.sliders["gain"].setRange(-1, floor(gain_max) - ceil(gain_min))
-        self.controls["gain"].setMaximum(floor(gain_max))
-        for key, slider in self.sliders.items():
-            self.sync_slider(key, self.controls[key].value())
-
-    def move_slider(self, key, position):
-        control = self.controls[key]
-        if key == "exposure":
-            low, high = log(control.minimum()), log(control.maximum())
-            control.setValue(exp(low + (high - low) * position / 1000))
-        else:
-            minimum = ceil(self.capture_limits[1][0]) if self.capture_limits[1] else 0
-            control.setValue(position + minimum if position >= 0 else -1)
-
-    def sync_slider(self, key, value):
-        slider = self.sliders[key]
-        if key == "exposure":
-            control = self.controls[key]
-            low, high = log(control.minimum()), log(control.maximum())
-            position = round(1000 * (log(value) - low) / (high - low)) if high > low else 0
-        else:
-            minimum = ceil(self.capture_limits[1][0]) if self.capture_limits[1] else 0
-            position = max(0, value - minimum) if value >= 0 else -1
-        with QSignalBlocker(slider):
-            slider.setValue(position)
+        self.controls["exposure"].set_driver_range(exposure)
+        self.controls["gain"].set_driver_range(gain)
 
     def busy(self, busy):
         self.capture.setDisabled(busy)
+        self.enqueue.setDisabled(busy)
         self.solve.setEnabled(not busy and self.canvas.frame is not None)
         self.stop.setEnabled(busy and self.own_job)
+        self.refresh_sync()
         if not busy:
             self.own_job = False
 
@@ -214,11 +184,55 @@ class Snapshot(QWidget):
         if self.own_job:
             self.status.setText(text)
 
+    def mount_address(self):
+        return (*server_address(self.settings),
+                self.settings.value("connection/mount", "", type=str).strip())
+
+    def refresh_sync(self):
+        mount = self.mount_address()
+        if not mount[2]:
+            hint = "请先在「设备」选择并连接赤道仪"
+        elif self.solved_frame is None or (self.solved_mount and self.solved_mount != mount):
+            hint = "请先解算当前图像"
+        else:
+            hint = ""
+        self.sync.setEnabled(not hint and self.session.operation is None)
+        self.sync.setToolTip(hint or "将当前图像的解算中心写入赤道仪，等待驱动回报坐标")
+
+    def set_solved_frame(self, frame):
+        if frame is not None:
+            self.canvas.show_frame(frame)
+            self.status.setText("当前图像已解算")
+        self.solved_frame = frame
+        mount = self.mount_address()
+        self.solved_mount = mount if frame is not None and mount[2] else None
+        self.refresh_sync()
+
+    def sync_mount(self):
+        frame = self.solved_frame
+        if not self.sync.isEnabled() or frame is not self.canvas.frame:
+            return
+        host, port, mount = self.mount_address()
+
+        def task(cancel, progress, _image):
+            center, _, _ = center_and_scale(frame)
+            with IndiClient(host, port, cancel) as client:
+                if not client.equipment(mount).connected:
+                    raise EquipmentError("赤道仪未连接")
+                client.discover_equipment(.25)
+                progress("正在同步赤道仪坐标…")
+                reported = client.sync_coordinates(mount, center)
+            return f"赤道仪已确认同步 · RA {reported.ra.hour:.5f} h · Dec {reported.dec.deg:+.5f}°（JNow）"
+
+        self.own_job = self.session.start(task)
+        if self.own_job:
+            self.stop.setEnabled(True)
+
     def reload_filters(self, preferred=None):
         preferred = self.filter.currentData() if preferred is None else preferred
         self.filter.clear()
         self.filter.addItem("保持当前滤镜", 0)
-        presets = filter_presets(self.settings)
+        presets = filter_presets(self.settings, self.driver_slots)
         if not presets and self.settings.value("connection/filter", "", type=str).strip():
             presets = [(slot, f"槽位 {slot}") for slot in range(1, 17)]
         for slot, name in presets:
@@ -253,9 +267,12 @@ class Snapshot(QWidget):
         if isinstance(frame, QImage):
             return
         self.canvas.show_frame(frame)
+        self.set_solved_frame(None)
         self.new_exposure.emit()
         self.solve.setEnabled(self.session.operation is None)
         self.histogram.show_frame(frame)
+        self.preview_notice.setText(frame.notice)
+        self.preview_notice.setVisible(bool(frame.notice))
         size, depth, mean, median, stdev, mad, low, high = frame.statistics
         sampled = " · 像素采样" if max(frame.pixels.shape[-2:]) > 1400 else ""
         color = f" · Bayer {frame.bayer} / RGB 预览" if frame.bayer else ""
@@ -264,7 +281,7 @@ class Snapshot(QWidget):
 
 
 class StepEditor(QDialog):
-    def __init__(self, kind, defaults, parent):
+    def __init__(self, kind, defaults, parent, capture_limits=(None, None)):
         super().__init__(parent)
         self.setWindowTitle(STEP_NAMES[kind])
         self.setMinimumWidth(410)
@@ -272,7 +289,15 @@ class StepEditor(QDialog):
         fields = form_layout()
         self.controls = {}
         for parameter in STEP_FIELDS.get(kind, ()):
-            control = make_control(parameter, defaults.get(parameter.key, parameter.default))
+            value = defaults.get(parameter.key, parameter.default)
+            control = make_control(parameter, value,
+                                   with_slider=parameter.key in ("exposure", "gain"))
+            if parameter.key in ("exposure", "gain"):
+                limits = capture_limits[0 if parameter.key == "exposure" else 1]
+                if limits is None and value > parameter.maximum:
+                    limits = (max(0, parameter.minimum), value)
+                control.set_driver_range(limits)
+                control.setValue(value)
             fields.addRow(label(parameter.name), control)
             self.controls[parameter.key] = control
         layout.addLayout(fields)
@@ -286,26 +311,43 @@ class StepEditor(QDialog):
 
 
 class SequencePage(QWidget):
+    mount_motion_requested = pyqtSignal()
+    site_requested = pyqtSignal()
+    step_started = pyqtSignal(int)
+    activity_changed = pyqtSignal(str)
+
     def __init__(self, settings, session, snapshot):
         super().__init__()
         self.settings, self.session, self.snapshot = settings, session, snapshot
+        self.guide_tuner = None
         self.target = None
+        self.running = False
+        self.completed_frames = 0
+        self.active_index = None
         layout = column(self, (12, 11, 12, 12), 8)
         toolbar = row(spacing=7)
         self.kind = ComboBox()
         self.kind.setAccessibleName("添加的序列步骤类型")
         for key, name in STEP_NAMES.items():
-            self.kind.addItem(name, key)
+            if key != "timed_target":
+                self.kind.addItem(name, key)
         toolbar.addWidget(self.kind)
-        self.edit_actions = [self.kind]
-        for caption, callback in (("添加", self.add), ("编辑", self.edit), ("删除", self.delete),
-                                  ("↑", lambda: self.shift(-1)), ("↓", lambda: self.shift(1)), ("保存计划", self.save)):
+        self.actions = {}
+        for key, caption, callback in (
+                ("add", "添加", self.add), ("edit", "编辑", self.edit), ("duplicate", "复制", self.duplicate),
+                ("delete", "删除", self.delete), ("up", "↑", lambda: self.shift(-1)),
+                ("down", "↓", lambda: self.shift(1)), ("save", "保存计划", self.save)):
             control = button(caption)
+            if key in ("up", "down"):
+                control.setAccessibleName("上移步骤" if key == "up" else "下移步骤")
+                control.setToolTip(control.accessibleName())
             control.clicked.connect(callback)
             toolbar.addWidget(control)
-            self.edit_actions.append(control)
+            self.actions[key] = control
         toolbar.addStretch()
         layout.addLayout(toolbar)
+        self.summary = label("", 12, MUTED)
+        layout.addWidget(self.summary)
         self.list = QListWidget()
         self.list.setAccessibleName("按顺序执行的拍摄计划")
         self.list.itemDoubleClicked.connect(self.edit)
@@ -316,6 +358,9 @@ class SequencePage(QWidget):
         self.log.setAccessibleName("序列执行日志")
         layout.addWidget(self.log, 2)
         footer = row(spacing=7)
+        self.plan = button("按目标生成计划…")
+        self.plan.clicked.connect(self.plan_targets)
+        footer.addWidget(self.plan)
         self.run_button = button("执行计划", kind="primary")
         self.run_button.clicked.connect(self.run)
         footer.addWidget(self.run_button)
@@ -326,8 +371,10 @@ class SequencePage(QWidget):
         footer.addStretch()
         layout.addLayout(footer)
         self.steps = self.load()
+        self.list.currentRowChanged.connect(self.update_actions)
         self.redraw(0)
-        self.running = False
+        self.step_started.connect(self.show_step)
+        session.frame_ready.connect(self.frame_received)
         session.busy_changed.connect(self.busy)
         session.progress.connect(self.status)
         session.finished.connect(self.status)
@@ -343,18 +390,33 @@ class SequencePage(QWidget):
             for step in steps:
                 kind = step["kind"]
                 fields = {}
-                for parameter in STEP_FIELDS.get(kind, ()):
+                parameters = STEP_FIELDS.get(kind, ())
+                if kind == "timed_target":
+                    parameters = STEP_FIELDS["expose"] + STEP_FIELDS["goto"][1:] + (
+                        P("start", "", 0, 0, 4102444800), P("deadline", "", 0, 0, 4102444800),
+                        P("guided", "", False), P("adaptive", "", False), P("unpark", "", False),
+                        P("latitude", "", 0., -90, 90), P("longitude", "", 0., -180, 180))
+                    if any(p.key not in step for p in parameters) or step["frame"] != "LIGHT":
+                        raise ValueError
+                for parameter in parameters:
                     value = step.get(parameter.key, parameter.default)
                     if parameter.choices and value not in parameter.choices:
                         raise ValueError
                     if isinstance(parameter.default, str):
                         if not isinstance(value, str):
                             raise ValueError
+                    elif isinstance(parameter.default, bool):
+                        if type(value) is not bool:
+                            raise ValueError
                     elif (type(value) not in (int, float) or not isfinite(value)
-                          or not parameter.minimum <= value <= parameter.maximum
+                          or value < parameter.minimum
+                          or (parameter.key != "exposure" and
+                              value > (100000 if parameter.key == "gain" else parameter.maximum))
                           or isinstance(parameter.default, int) and type(value) is not int):
                         raise ValueError
                     fields[parameter.key] = value
+                if kind == "timed_target" and fields["start"] >= fields["deadline"]:
+                    raise ValueError
                 normalized.append({"kind": kind, **fields})
             return normalized
         except (ValueError, TypeError):
@@ -366,7 +428,13 @@ class SequencePage(QWidget):
         for index, step in enumerate(self.steps, 1):
             kind = step["kind"]
             name = STEP_NAMES[kind]
-            if kind == "expose":
+            if kind in ("expose", "timed_target"):
+                if kind == "timed_target":
+                    name += f" · {local_time(step['start'])} · 转向跟踪"
+                    if step["guided"]:
+                        name += " / 自适应导星" if step["adaptive"] else " / 导星"
+                if step["target"]:
+                    name += f" · {step['target']}"
                 name += f" · {step['count']} 张 × {step['exposure']:g} s · {step['frame']}"
                 if step["filter_slot"]:
                     name += f" · 滤镜 {step['filter_slot']}"
@@ -378,6 +446,29 @@ class SequencePage(QWidget):
             self.list.addItem(f"{index:02d}  {name}")
         if self.steps:
             self.list.setCurrentRow(min(selected, len(self.steps)-1))
+        self.completed_frames = 0
+        batches = [step for step in self.steps if step["kind"] in ("expose", "timed_target")]
+        self.total_frames = sum(step["count"] for step in batches)
+        self.integration = sum(step["count"] * step["exposure"] for step in batches)
+        self.update_summary()
+        self.update_actions()
+
+    def update_summary(self):
+        self.summary.setText(f"{len(self.steps)} 个步骤   ·   已取 {self.completed_frames}/{self.total_frames} 张"
+                             f"   ·   计划总曝光 {self.integration:g} s")
+        if self.running:
+            stage = "正在检查" if self.active_index is None else f"步骤 {self.active_index + 1}/{len(self.steps)}"
+            self.activity_changed.emit(f"拍摄计划 · {stage} · {self.completed_frames}/{self.total_frames} 张")
+
+    def show_step(self, index):
+        self.active_index = index
+        self.list.setCurrentRow(index)
+        self.update_summary()
+
+    def frame_received(self, _frame, _path):
+        if self.running:
+            self.completed_frames += 1
+            self.update_summary()
 
     def defaults(self, kind):
         if kind == "goto" and self.target:
@@ -396,15 +487,37 @@ class SequencePage(QWidget):
         return {}
 
     def add(self):
-        kind = self.kind.currentData()
+        self.append_step(self.kind.currentData())
+
+    def append_step(self, kind):
+        if self.session.operation is not None:
+            return False
         step = {"kind": kind}
         if kind in STEP_FIELDS:
-            dialog = StepEditor(kind, self.defaults(kind), self)
+            dialog = StepEditor(kind, self.defaults(kind), self, self.snapshot.capture_limits)
             if dialog.exec() != QDialog.DialogCode.Accepted:
-                return
+                return False
             step.update(dialog.values())
         self.steps.append(step)
         self.redraw(len(self.steps)-1)
+        return True
+
+    def duplicate(self):
+        index = self.list.currentRow()
+        if index >= 0 and self.session.operation is None:
+            self.steps.insert(index + 1, self.steps[index].copy())
+            self.redraw(index + 1)
+
+    def plan_targets(self):
+        if not all(self.settings.contains("site/" + key) for key in ("latitude", "longitude")):
+            self.log.appendPlainText("首次生成目标计划需要先保存观测地点的经纬度")
+            self.site_requested.emit()
+            return
+        dialog = PlanDialog(self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.steps = dialog.steps
+            self.redraw(0)
+            self.log.appendPlainText(dialog.result.toPlainText())
 
     def edit(self, *_):
         index = self.list.currentRow()
@@ -413,7 +526,7 @@ class SequencePage(QWidget):
         step = self.steps[index]
         if step["kind"] not in STEP_FIELDS:
             return
-        dialog = StepEditor(step["kind"], step, self)
+        dialog = StepEditor(step["kind"], step, self, self.snapshot.capture_limits)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             step.update(dialog.values())
             self.redraw(index)
@@ -438,19 +551,45 @@ class SequencePage(QWidget):
         self.log.appendPlainText("拍摄计划已保存" if success else "无法保存拍摄计划")
 
     def run(self):
+        if not self.steps or self.session.operation is not None:
+            return
         steps = [step.copy() for step in self.steps]
         rig, files = rig_settings(self.settings), output_settings(self.settings)
         self.running = True
-        if not self.session.start(lambda cancel, progress, image: run_steps(
-                steps, rig, files, files["save_images"], cancel, progress, image)):
+        self.active_index = None
+        self.completed_frames = 0
+        self.list.setCurrentRow(-1)
+        self.update_summary()
+        def task(cancel, progress, image):
+            return run_steps(steps, rig, files, files["save_images"], cancel, progress, image,
+                             step_started=self.step_started.emit)
+        if self.guide_tuner and any(s["kind"] in ("timed_target", "guide", "stop_capture", "guide_loop",
+                                                 "goto", "park", "unpark") for s in steps):
+            task = self.guide_tuner.handoff(task, allow_restore_failure=steps[0]["kind"] == "stop_capture")
+        if self.session.start(task):
+            if any(step["kind"] in ("goto", "park", "unpark", "timed_target") for step in steps):
+                self.mount_motion_requested.emit()
+        else:
             self.running = False
 
     def busy(self, busy):
-        for control in (self.run_button, *self.edit_actions):
-            control.setDisabled(busy)
         self.stop_button.setEnabled(busy and self.running)
-        if not busy:
+        if not busy and self.running:
             self.running = False
+            self.activity_changed.emit("")
+        self.update_actions()
+
+    def update_actions(self):
+        idle = self.session.operation is None
+        index = self.list.currentRow()
+        selected = 0 <= index < len(self.steps)
+        self.kind.setEnabled(idle)
+        self.plan.setEnabled(idle)
+        self.run_button.setEnabled(idle and bool(self.steps))
+        for key, allowed in (("add", True), ("save", True), ("delete", selected), ("duplicate", selected),
+                             ("edit", selected and self.steps[index]["kind"] in STEP_FIELDS),
+                             ("up", index > 0), ("down", selected and index + 1 < len(self.steps))):
+            self.actions[key].setEnabled(idle and allowed)
 
     def status(self, text):
         if self.running:
@@ -475,8 +614,13 @@ class ImagingPage(QWidget):
         self.tabs.addTab(scrollable(self.polar), "极轴校准")
         self.tabs.addTab(scrollable(self.video), "视频拍摄")
         self.snapshot.solve_requested.connect(self.solve_snapshot)
+        self.snapshot.batch_requested.connect(self.enqueue_snapshot)
         self.plates.solved.connect(self.update_snapshot_solution)
         layout.addWidget(self.tabs, 1)
+
+    def enqueue_snapshot(self):
+        if self.sequence.append_step("expose"):
+            self.tabs.setCurrentWidget(self.sequence)
 
     def solve_snapshot(self):
         self.tabs.setCurrentWidget(self.plates)
@@ -485,7 +629,7 @@ class ImagingPage(QWidget):
 
     def update_snapshot_solution(self, original, solved):
         if self.snapshot.canvas.frame is original:
-            self.snapshot.canvas.show_frame(solved)
+            self.snapshot.set_solved_frame(solved)
             self.snapshot_solved.emit(solved)
 
     def use_target(self, target):

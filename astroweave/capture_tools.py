@@ -1,8 +1,9 @@
 """Video recording, image solving and polar alignment tabs."""
 
 from pathlib import Path
+from queue import SimpleQueue
 
-from PyQt6.QtCore import pyqtSignal
+from PyQt6.QtCore import QTimer, pyqtSignal
 from PyQt6.QtGui import QImage
 from PyQt6.QtWidgets import QFileDialog, QLineEdit, QWidget
 
@@ -10,11 +11,11 @@ from .alignment import alignment_sample, polar_error
 from .image_view import ImageCanvas
 from .indi import Cancelled, EquipmentError, check_cancel
 from .observing import rig_settings, run_steps
-from .parameters import Parameter as P, make_control
+from .parameters import Parameter as P, form_layout, make_control
 from .plates import center_and_scale, header_scale, local_solver, read_image, solve_image, write_solved_fits
 from .site import site_settings
 from .ui import ACCENT, MUTED, button, column, label, row
-from .video import preview_video, record_ser
+from .video import VideoRecording, preview_video, record_ser
 
 
 IMAGE_FILTER = "图像 (*.fits *.fit *.fts *.fz *.tif *.tiff *.jpg *.jpeg *.png)"
@@ -75,6 +76,8 @@ class PlatePage(CaptureTool):
         self.layout.addLayout(controls)
         index_row = row(spacing=6)
         self.index_folder = QLineEdit(settings.value("solver/index_dir", "", type=str))
+        self.index_folder.editingFinished.connect(
+            lambda: settings.setValue("solver/index_dir", self.index_folder.text().strip()))
         self.index_folder.setPlaceholderText("留空使用系统默认索引")
         index_row.addWidget(label("索引目录"))
         index_row.addWidget(self.index_folder, 1)
@@ -98,6 +101,7 @@ class PlatePage(CaptureTool):
         path = QFileDialog.getExistingDirectory(self, "选择 Astrometry.net 索引目录", self.index_folder.text())
         if path:
             self.index_folder.setText(path)
+            self.settings.setValue("solver/index_dir", path)
 
     def open_image(self):
         path, _ = QFileDialog.getOpenFileName(self, "打开待解算图像", "", IMAGE_FILTER)
@@ -276,13 +280,26 @@ class VideoPage(CaptureTool):
     def __init__(self, settings, session):
         super().__init__(session)
         self.settings = settings
-        parameters = row(spacing=8)
-        self.exposure = make_control(P("video_exposure", "单帧曝光", .03, .000001, 600, " s"), .03)
-        self.duration = make_control(P("video_duration", "录制时长", 30, 1, 3600, " s"), 30)
-        for title, control in (("单帧曝光", self.exposure), ("录制时长", self.duration)):
-            parameters.addWidget(label(title))
-            parameters.addWidget(control)
-        parameters.addStretch()
+        self.camera_limits = (None, None)
+        self.adjustments = None
+        self.recording = False
+        self.update_timer = QTimer(self)
+        self.update_timer.setSingleShot(True)
+        self.update_timer.setInterval(240)
+        self.update_timer.timeout.connect(self.apply_preview_settings)
+        parameters = form_layout()
+        self.exposure = make_control(P("video_exposure", "单帧曝光", .03, .000001, 2000, " s"),
+                                     settings.value("video/exposure", .03, type=float), with_slider=True)
+        self.exposure.setToolTip("连接相机后按驱动公布的视频流范围调整")
+        self.gain = make_control(P("gain", "视频增益", -1, -1, 2000, zero_text="跟随驱动"),
+                                 settings.value("video/gain", -1, type=int), with_slider=True)
+        self.duration = make_control(P("video_duration", "录制时长", 30, 1, 3600, " s"),
+                                     settings.value("video/duration", 30, type=int))
+        parameters.addRow(label("单帧曝光"), self.exposure)
+        parameters.addRow(label("增益"), self.gain)
+        parameters.addRow(label("录制时长"), self.duration)
+        for control in (self.exposure, self.gain):
+            control.valueChanged.connect(self.preview_setting_changed)
         self.layout.addLayout(parameters)
         paths = row(spacing=7)
         default_dir = settings.value("imaging/directory", "", type=str) or str(Path.home() / "Videos" / "AstroWeave")
@@ -291,6 +308,7 @@ class VideoPage(CaptureTool):
         paths.addWidget(label("保存目录"))
         paths.addWidget(self.directory, 1)
         browse = button("浏览")
+        self.browse = browse
         browse.clicked.connect(self.choose_directory)
         paths.addWidget(browse)
         self.layout.addLayout(paths)
@@ -316,8 +334,40 @@ class VideoPage(CaptureTool):
 
     def update_actions(self, busy):
         super().update_actions(busy)
-        self.record.setEnabled(not busy)
+        if not busy:
+            self.adjustments = None
+            self.recording = False
+            self.update_timer.stop()
+        adjustable = self.adjustments is not None and not self.recording
+        self.record.setEnabled(not busy or adjustable)
         self.preview.setEnabled(not busy)
+        for control in (self.exposure, self.gain, self.duration, self.directory, self.browse):
+            control.setEnabled(not busy or adjustable)
+
+    def set_camera_limits(self, exposure, gain):
+        if (exposure, gain) != self.camera_limits:
+            self.camera_limits = (exposure, gain)
+            self.exposure.set_driver_range(exposure)
+            self.gain.set_driver_range(gain)
+            if exposure:
+                low, high = exposure
+                self.exposure.setToolTip(f"驱动视频流范围 {low:g}–{high:g} 秒")
+            else:
+                self.exposure.setToolTip("连接相机后按驱动公布的视频流范围调整")
+
+    def preview_setting_changed(self, _value):
+        if self.adjustments is not None and not self.recording:
+            self.update_timer.start()
+
+    def apply_preview_settings(self):
+        if self.adjustments is not None and not self.recording:
+            self.adjustments.put(self.video_settings())
+
+    def video_settings(self):
+        exposure, gain = self.exposure.value(), self.gain.value()
+        self.settings.setValue("video/exposure", exposure)
+        self.settings.setValue("video/gain", gain)
+        return exposure, gain
 
     def choose_directory(self):
         path = QFileDialog.getExistingDirectory(self, "选择视频保存目录", self.directory.text())
@@ -329,13 +379,29 @@ class VideoPage(CaptureTool):
             self.canvas.show_image(image)
 
     def run_preview(self):
+        if self.session.operation is not None:
+            return
         rig = rig_settings(self.settings)
-        exposure = self.exposure.value()
-        self.begin(lambda cancel, progress, image: preview_video(rig, exposure, cancel, progress, image))
+        exposure, gain = self.video_settings()
+        adjustments = self.adjustments = SimpleQueue()
+        self.begin(lambda cancel, progress, image: preview_video(
+            rig, exposure, cancel, progress, image, gain=gain, adjustments=adjustments))
 
     def run(self):
+        if self.session.operation is not None and (self.adjustments is None or self.recording):
+            return
         rig = rig_settings(self.settings)
         directory = self.directory.text().strip()
-        exposure, duration = self.exposure.value(), self.duration.value()
+        exposure, gain = self.video_settings()
+        duration = self.duration.value()
         self.settings.setValue("video/directory", directory)
-        self.begin(lambda cancel, progress, image: record_ser(rig, directory, exposure, duration, cancel, progress, image))
+        self.settings.setValue("video/duration", duration)
+        if self.adjustments is not None:
+            self.recording = True
+            self.update_timer.stop()
+            self.adjustments.put(VideoRecording(directory, duration, exposure, gain))
+            self.status.setText("正在从预览切换到录制…")
+            self.update_actions(True)
+            return
+        self.begin(lambda cancel, progress, image: record_ser(
+            rig, directory, exposure, duration, cancel, progress, image, gain=gain))

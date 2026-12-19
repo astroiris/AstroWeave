@@ -14,7 +14,7 @@ from astropy.coordinates import FK5, SkyCoord
 from astropy.time import Time
 
 MAX_BLOB = 160 * 1024**2
-ROLE_INTERFACES = {"mount": 1, "camera": 2, "focus": 8, "filter": 16, "frame": 4096, "flat": 512}
+ROLE_INTERFACES = {"mount": 1, "camera": 2, "focus": 8, "filter": 16, "frame": 4096, "flat": 512 | 1024}
 ROLE_PROPERTIES = {"mount": "EQUATORIAL_EOD_COORD", "camera": "CCD_EXPOSURE",
                    "focus": "ABS_FOCUS_POSITION", "filter": "FILTER_SLOT", "frame": "ABS_ROTATOR_ANGLE",
                    "flat": "CAP_PARK"}
@@ -27,6 +27,9 @@ class Equipment:
     classified: bool
     connected: bool
     details: tuple
+    filter_slots: tuple = ()
+    current_slot: int | None = None
+    flat_actions: frozenset = frozenset()
 
 
 class EquipmentError(RuntimeError):
@@ -177,7 +180,8 @@ class IndiClient:
         except ValueError:
             interface = 0
         roles = frozenset(role for role, bit in ROLE_INTERFACES.items()
-                          if interface & bit or (device, ROLE_PROPERTIES[role]) in self.vectors)
+                          if interface & bit or (device, ROLE_PROPERTIES[role]) in self.vectors
+                          or role == "flat" and (device, "FLAT_LIGHT_CONTROL") in self.vectors)
         connected = connection.values.get("CONNECT") == "On" and connection.state in ("Ok", "Idle")
         fields = (
             ("CCD_TEMPERATURE", "CCD_TEMPERATURE_VALUE", "温度", " °C"),
@@ -208,7 +212,34 @@ class IndiClient:
                 details.append("平场板已关闭")
             elif cap.values.get("UNPARK") == "On":
                 details.append("平场板已打开")
-        return Equipment(device, roles, bool(interface), connected, tuple(details))
+        flat_actions = set()
+        lamp = self.vectors.get((device, "FLAT_LIGHT_CONTROL"))
+        if connected and lamp:
+            if lamp.state == "Alert":
+                details.append("光源状态异常")
+            elif lamp.values.get("FLAT_LIGHT_ON") == "On":
+                details.append("光源已开启")
+            elif lamp.values.get("FLAT_LIGHT_OFF") == "On":
+                details.append("光源已关闭")
+        for vector, key, action in ((cap, "PARK", "flat_close"), (cap, "UNPARK", "flat_open"),
+                                    (lamp, "FLAT_LIGHT_ON", "light_on"), (lamp, "FLAT_LIGHT_OFF", "light_off")):
+            if connected and vector and vector.permission != "ro" and key in vector.values:
+                flat_actions.add(action)
+        slots, current = (), None
+        wheel = self.vectors.get((device, "FILTER_SLOT"))
+        if connected and wheel:
+            key = "FILTER_SLOT_VALUE"
+            names = self.vectors.get((device, "FILTER_NAME"))
+            low, high = wheel.bounds.get(key, (0, 0))
+            if 1 <= low <= high <= 256:
+                slots = tuple((i, names.values.get(f"FILTER_SLOT_NAME_{i}", "") if names else "")
+                              for i in range(int(low), int(high) + 1))
+            if wheel.state in ("Ok", "Idle"):
+                try:
+                    current = int(float(wheel.values[key]))
+                except (ValueError, KeyError, OverflowError):
+                    pass
+        return Equipment(device, roles, bool(interface), connected, tuple(details), slots, current, frozenset(flat_actions))
 
     def property(self, device, name):
         return self.wait(lambda: self.vectors.get((device, name)), 6, f"{device} · 等待 {name}")
@@ -221,6 +252,12 @@ class IndiClient:
                     if key.upper() == name or key.upper() == "CCD_" + name + "_VALUE":
                         return prop, key, vector.bounds.get(key)
         return None
+
+    def set_camera_control(self, device, name, value):
+        control = self.wait(lambda: self.camera_control(device, name), 3,
+                            f"等待驱动公布 {name} 控制（也可选择「跟随驱动」）")
+        prop, key, _ = control
+        self.position(device, prop, key, value, tolerance=.01, seconds=12)
 
     def connect_device(self, device):
         self.select(device, "CONNECTION", "CONNECT", seconds=20)
@@ -395,6 +432,57 @@ class IndiClient:
             if not self.abort(device, "TELESCOPE_ABORT_MOTION"):
                 raise EquipmentError(f"{error}。无法发送停止转向的指令，请检查赤道仪") from error
             raise
+
+    def sync_coordinates(self, device, center):
+        mount = self.property(device, "EQUATORIAL_EOD_COORD")
+        action = self.property(device, "ON_COORD_SET")
+        previous = next((key for key, value in action.values.items() if value == "On"), None)
+        if "SYNC" not in action.values or action.permission == "ro" or mount.permission == "ro":
+            raise EquipmentError("赤道仪驱动不支持写入坐标同步")
+        if previous is None:
+            raise EquipmentError("赤道仪未报告当前坐标模式，请重新连接")
+        park = self.vectors.get((device, "TELESCOPE_PARK"))
+        if park and (park.state == "Busy" or park.values.get("PARK") == "On"):
+            raise EquipmentError("赤道仪已停泊或正在停泊，请先解除停泊")
+        motion = (self.vectors.get((device, f"TELESCOPE_MOTION_{axis}")) for axis in ("NS", "WE"))
+        if mount.state == "Busy" or any(
+                vector and (vector.state == "Busy" or "On" in vector.values.values()) for vector in motion):
+            raise EquipmentError("赤道仪正在移动，请等待停止后再同步")
+
+        frame = FK5(equinox=Time.now())
+        target = center.transform_to(frame)
+        confirmed = None
+
+        def matches_readback(vector):
+            nonlocal confirmed
+            try:
+                ra, dec = float(vector.values["RA"]), float(vector.values["DEC"])
+                if not isfinite(ra) or not isfinite(dec):
+                    return False
+                reported = SkyCoord(ra=ra * u.hourangle, dec=dec * u.deg, frame=frame)
+            except (KeyError, ValueError):
+                return False
+            if reported.separation(target) > 1 * u.arcmin:
+                return False
+            confirmed = reported
+            return True
+
+        try:
+            self.select(device, "ON_COORD_SET", "SYNC")
+            self.command(device, "EQUATORIAL_EOD_COORD", {"RA": target.ra.hour, "DEC": target.dec.deg},
+                         seconds=10, force=True, confirm=matches_readback)
+        except (EquipmentError, OSError) as error:
+            raise EquipmentError(f"未确认坐标同步 · {error}") from error
+        finally:
+            if previous != "SYNC":
+                cancel, self.cancel = self.cancel, Event()
+                try:
+                    self.select(device, "ON_COORD_SET", previous, seconds=4)
+                except (EquipmentError, OSError) as error:
+                    raise EquipmentError(f"未能恢复赤道仪原坐标模式，请检查驱动状态 · {error}") from error
+                finally:
+                    self.cancel = cancel
+        return confirmed
 
     def take_exposure(self, device, duration, timeout_seconds):
         prop = self.property(device, "CCD_EXPOSURE")

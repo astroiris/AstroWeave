@@ -1,11 +1,16 @@
 """Run a snapshot, mount GoTo, or an ordered imaging sequence."""
 
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from datetime import datetime
+from math import isfinite
 from threading import Event
-from time import monotonic
+from time import monotonic, time
 
-from .devices import device_key, filter_presets
+from .adaptive_guide import GuideFeedback
+from astropy.coordinates import SkyCoord
+from astropy import units as u
+from .plates import center_and_scale, local_solver, solve_image
+from .presets import device_key, filter_presets
 from .exposure import FORMATS, bayer_pattern, decode_frame, filename_preview, save_frame
 from .indi import Cancelled, EquipmentError, IndiClient, check_cancel
 from .phd2 import request
@@ -19,12 +24,20 @@ def rig_settings(settings):
     guide = device_key("guide")
     return {
         "host": value("connection/host", "localhost", type=str),
+        "latitude": value("site/latitude", 0., type=float),
+        "longitude": value("site/longitude", 0., type=float),
         "port": value("connection/port", 7624, type=int),
         "names": {key: value(f"connection/{key}", "", type=str).strip() for key in ROLE_NAMES},
         "camera_bayer": value(device_key("camera") + "bayer", "自动", type=str),
         "camera_sensor": value(device_key("camera") + "sensor_type", "自动", type=str),
         "camera_timeout": value(device_key("camera") + "timeout", 30, type=int),
         "settle": value(device_key("mount") + "settle", 5.0, type=float),
+        "goto_center": value("devices/mount/goto_center", False, type=bool),
+        "center_exposure": value("devices/mount/center_exposure", 3., type=float),
+        "center_tolerance": value("devices/mount/center_tolerance", 1., type=float),
+        "center_retries": value("devices/mount/center_retries", 3, type=int),
+        "no_sync": value("devices/mount/no_sync", True, type=bool),
+        "index_dir": value("solver/index_dir", "", type=str).strip(),
         "focus_settle": value(device_key("focus") + "settle", 1.0, type=float),
         "rotator_settle": value(device_key("frame") + "settle", 1.0, type=float),
         "filter_settle": value(device_key("filter") + "settle", 1.0, type=float),
@@ -80,11 +93,13 @@ def required_roles(steps):
                 required.add("filter")
         elif kind in ("goto", "park", "unpark", "mount_jog"):
             required.add("mount")
+            if kind == "goto" and step.get("center"):
+                required.add("camera")
         elif kind in ("cool", "cooler_off"):
             required.add("camera")
         elif kind in ("filter", "focus", "frame"):
             required.add(kind)
-        elif kind in ("flat_open", "flat_close"):
+        elif kind in ("flat_open", "flat_close", "light_on", "light_off"):
             required.add("flat")
     return required
 
@@ -112,8 +127,8 @@ def prepare_camera(client, device, values):
     if "FRAME_" + values["frame"] not in switch.values:
         raise EquipmentError("相机驱动不支持所选帧类型")
     client.select(device, "CCD_FRAME_TYPE", "FRAME_" + values["frame"])
-    binning = int(values["binning"].split("×")[0])
-    if (device, "CCD_BINNING") in client.vectors or binning != 1:
+    binning = int(values["binning"].split("×")[0]) if values.get("binning") else None
+    if binning is not None and ((device, "CCD_BINNING") in client.vectors or binning != 1):
         axes = {"HOR_BIN": binning, "VER_BIN": binning}
         client.command(device, "CCD_BINNING", axes,
                        confirm=lambda vector: all(client.matches(vector, axis, value) for axis, value in axes.items()))
@@ -121,10 +136,7 @@ def prepare_camera(client, device, values):
         value = values[attribute]
         if value < 0:
             continue
-        control = client.wait(lambda: client.camera_control(device, name), 3,
-                              f"等待驱动公布 {name} 控制（也可选择「跟随驱动」）")
-        prop, key, _ = control
-        client.position(device, prop, key, value, tolerance=.01, seconds=12)
+        client.set_camera_control(device, name, value)
     if (device, "UPLOAD_MODE") in client.vectors:
         client.select(device, "UPLOAD_MODE", "UPLOAD_CLIENT")
     client.property(device, "CCD_EXPOSURE")
@@ -144,11 +156,89 @@ def camera_bayer(client, device, override=""):
                          values.get("CFA_OFFSET_Y", 0))
 
 
-def run_steps(steps, rig, files, save, cancel, progress, image_ready):
-    preflight(steps, rig, files, save)
-    roles = required_roles(steps)
+def expand_target(step):
+    if step["kind"] != "timed_target":
+        return [step]
+    actions = [{"kind": "window", "start": step["start"], "target": step["target"],
+                "integration": step["count"] * step["exposure"]}]
+    if step["guided"]:
+        actions.append({"kind": "stop_capture"})
+    if step["unpark"]:
+        actions.append({"kind": "unpark"})
+    actions.append({"kind": "goto", "ra": step["ra"], "dec": step["dec"]})
+    if step["guided"]:
+        actions.append({"kind": "guide"})
+    actions.append({**step, "kind": "expose"})
+    if step["guided"]:
+        actions.append({"kind": "stop_capture"})
+    return [{**action, "deadline": step["deadline"]} for action in actions]
+
+
+def check_window(step, seconds=0):
+    if "deadline" in step and time() + seconds >= step["deadline"]:
+        raise EquipmentError("目标观测窗口已结束或剩余时间不足，请重新生成计划")
+
+
+def center_target(client, step, rig, cancel, progress):
+    mount, camera = rig["names"]["mount"], rig["names"]["camera"]
+    target = SkyCoord(step["ra"], step["dec"], unit="deg", frame="icrs")
+    command = target
+    exposure = rig["center_exposure"]
+    tolerance = rig["center_tolerance"]
+    retries = rig["center_retries"]
+    prepare_camera(client, camera, {"frame": "LIGHT", "gain": -1, "offset": -1})
+    for attempt in range(retries + 1):
+        check_cancel(cancel)
+        check_window(step, exposure)
+        progress(f"居中复核 {attempt + 1}/{retries + 1} · 主相机曝光 {exposure:g} s")
+        payload = client.take_exposure(camera, exposure, rig["camera_timeout"])
+        frame = decode_frame(payload, rig["preview_stretch"], debayer=False)
+        solved = solve_image(frame, cancel, progress, rig["index_dir"], (target.ra.deg, target.dec.deg), force=True)
+        center, _, _ = center_and_scale(solved)
+        offset = center.separation(target)
+        check_cancel(cancel)
+        check_window(step)
+        if not isfinite(offset.degree) or offset.degree > 5:
+            raise EquipmentError(f"居中解算偏差异常（{offset.degree:.2f}°），请核对目标与赤道仪指向")
+        message = f"中心偏差 {offset.arcmin:.2f}′ · 容差 {tolerance:g}′"
+        progress(message)
+        if offset.arcmin <= tolerance:
+            return "目标已居中 · " + message
+        if attempt == retries:
+            raise EquipmentError(f"已修正 {retries} 次，仍未居中 · {message}")
+        mode = client.vectors.get((mount, "ON_COORD_SET"))
+        if not rig["no_sync"] and mode and "SYNC" in mode.values and mode.permission != "ro":
+            client.sync_coordinates(mount, center)
+            command = target
+        else:
+            command = command.directional_offset_by(center.position_angle(target), offset)
+        check_cancel(cancel)
+        check_window(step)
+        progress(f"正在修正赤道仪指向 · 第 {attempt + 1} 次")
+        client.slew(mount, command.ra.deg, command.dec.deg, rig["settle"])
+
+
+def run_steps(steps, rig, files, save, cancel, progress, image_ready, *, step_started=None):
+    for step in steps:
+        if step["kind"] == "timed_target":
+            check_window(step, step["count"] * step["exposure"])
+            if any(abs(step[key] - rig[key]) > .001 for key in ("latitude", "longitude")):
+                raise EquipmentError("观测地点已变更，请重新生成目标计划")
+    jobs = [(index, action.copy()) for index, step in enumerate(steps, 1) for action in expand_target(step)]
+    actions = [action for _, action in jobs]
+    for action in actions:
+        if action["kind"] == "goto":
+            action.setdefault("center", rig.get("goto_center", False))
+    preflight(actions, rig, files, save)
+    if any(s["kind"] == "goto" and s["center"] for s in actions):
+        local_solver()
+    roles = required_roles(actions)
+    if any(step.get("guided") for step in steps):
+        if not request(rig["guide_host"], rig["guide_port"], "get_connected", {}, cancel):
+            raise EquipmentError("请先连接 PHD2 导星设备")
     by_role = rig["names"]
     frame_index = 0
+    centered = ""
     guiding_started = False
     with ExitStack() as stack:
         client = stack.enter_context(IndiClient(rig["host"], rig["port"], cancel)) if roles else None
@@ -157,13 +247,35 @@ def run_steps(steps, rig, files, save, cancel, progress, image_ready):
             if not client.equipment(device).connected:
                 raise EquipmentError(f"{device} 未连接。请在「设备」页面连接后重试")
         try:
-            for i, step in enumerate(steps, 1):
+            for i, step in jobs:
                 kind = step["kind"]
                 check_cancel(cancel)
-                title = "手动微调赤道仪" if kind == "mount_jog" else STEP_NAMES[kind]
+                if kind != "stop_capture":
+                    check_window(step)
+                if step_started is not None:
+                    step_started(i - 1)
+                title = STEP_NAMES.get(kind) or {"mount_jog": "手动微调赤道仪", "window": "等待观测窗口"}[kind]
                 progress(f"步骤 {i}/{len(steps)} · {title}")
-                if kind == "goto":
-                    client.slew(by_role["mount"], step["ra"], step["dec"], rig["settle"])
+                if kind == "window":
+                    progress(f"{step['target']} · 计划开始于 {datetime.fromtimestamp(step['start']):%m-%d %H:%M}")
+                    while time() < step["start"]:
+                        check_cancel(cancel)
+                        client.pump()
+                    check_window(step, step["integration"])
+                elif kind == "goto":
+                    mount = by_role["mount"]
+                    client.slew(mount, step["ra"], step["dec"], rig["settle"])
+                    if "deadline" in step:
+                        mode = client.vectors.get((mount, "TELESCOPE_TRACK_MODE"))
+                        if mode:
+                            client.select(mount, "TELESCOPE_TRACK_MODE", "TRACK_SIDEREAL")
+                        tracking = client.vectors.get((mount, "TELESCOPE_TRACK_STATE"))
+                        if tracking and tracking.values.get("TRACK_ON") != "On":
+                            client.select(mount, "TELESCOPE_TRACK_STATE", "TRACK_ON")
+                        progress("已到位 · 恒星时跟踪" if mode else "已到位 · 使用赤道仪驱动跟踪模式")
+                    if step["center"]:
+                        centered = center_target(client, step, rig, cancel, progress)
+                        progress(centered)
                 elif kind == "mount_jog":
                     client.discover_equipment(.25)
                     client.jog(by_role["mount"], step["direction"])
@@ -182,6 +294,9 @@ def run_steps(steps, rig, files, save, cancel, progress, image_ready):
                 elif kind == "filter":
                     client.position(by_role["filter"], "FILTER_SLOT", "FILTER_SLOT_VALUE", step["slot"])
                     cancel.wait(rig["filter_settle"])
+                elif kind in ("light_on", "light_off"):
+                    client.select(by_role["flat"], "FLAT_LIGHT_CONTROL",
+                                  "FLAT_LIGHT_ON" if kind == "light_on" else "FLAT_LIGHT_OFF")
                 elif kind in ("flat_open", "flat_close"):
                     cap = by_role["flat"]
                     choice = "UNPARK" if kind == "flat_open" else "PARK"
@@ -216,33 +331,46 @@ def run_steps(steps, rig, files, save, cancel, progress, image_ready):
                     debayer = rig.get("camera_sensor") != "单色"
                     fallback = (camera_bayer(client, camera, bayer_pattern(rig.get("camera_bayer")))
                                 if debayer and step["binning"] == "1×1" else "")
-                    for j in range(step["count"]):
-                        check_cancel(cancel)
-                        progress(f"曝光 {j+1}/{step['count']} · {step['exposure']:g} s")
-                        payload = client.take_exposure(camera, step["exposure"], rig["camera_timeout"])
-                        frame = decode_frame(payload, rig["preview_stretch"], bayer=fallback, debayer=debayer)
-                        frame_index += 1
-                        destination = None
-                        if save:
-                            filter_name = rig["filters"].get(step["filter_slot"],
-                                         str(step["filter_slot"]) if step["filter_slot"] else "")
-                            destination = save_frame(payload, frame, files, step, filter_name, frame_index)
-                            progress(f"已保存 {destination.name}")
-                        image_ready(frame, str(destination) if destination else "")
-                        interval = step["dither_every"]
-                        if j + 1 < step["count"]:
-                            if interval and (j+1) % interval == 0:
-                                progress("PHD2 抖动与稳定")
-                                ph_command(rig, "dither", cancel)
-                            cancel.wait(step["delay"])
+                    monitor = (GuideFeedback(rig, step["adaptive"], cancel, progress, adjust_exposure=guiding_started)
+                               if step.get("guided") else nullcontext())
+                    with monitor as feedback:
+                        for j in range(step["count"]):
+                            check_cancel(cancel)
+                            if feedback is not None:
+                                initial_quality = feedback.wait_ready()
+                            check_window(step, step["exposure"])
+                            progress(f"曝光 {j+1}/{step['count']} · {step['exposure']:g} s")
+                            payload = client.take_exposure(camera, step["exposure"], rig["camera_timeout"])
+                            frame = decode_frame(payload, rig["preview_stretch"], bayer=fallback, debayer=debayer)
+                            frame_index += 1
+                            destination = None
+                            if save:
+                                filter_name = rig["filters"].get(step["filter_slot"],
+                                             str(step["filter_slot"]) if step["filter_slot"] else "")
+                                destination = save_frame(payload, frame, files, step, filter_name, frame_index)
+                                progress(f"已保存 {destination.name}")
+                            if feedback is not None:
+                                notice = feedback.frame_notice(initial_quality)
+                                if notice:
+                                    frame.notice = " · ".join(filter(None, (frame.notice, notice)))
+                                    progress(f"{destination.name if destination else '第 ' + str(j+1) + ' 帧'} · {notice}")
+                            image_ready(frame, str(destination) if destination else "")
+                            interval = step["dither_every"]
+                            if j + 1 < step["count"]:
+                                if interval and (j+1) % interval == 0:
+                                    progress("PHD2 抖动与稳定")
+                                    ph_command(rig, "dither", cancel)
+                                cancel.wait(step["delay"])
                 check_cancel(cancel)
-        except (EquipmentError, OSError, ValueError) as error:
+        except Exception as error:
             if guiding_started:
                 try:
                     ph_command(rig, "stop_capture", Event())
                 except (EquipmentError, OSError, ValueError):
                     raise EquipmentError(f"{error}。PHD2 停止请求失败，请检查导星状态") from error
             raise
+    if len(steps) == 1 and steps[0]["kind"] == "goto" and centered:
+        return centered
     return f"完成 {len(steps)} 个步骤 · {frame_index} 张图像"
 
 
@@ -256,8 +384,10 @@ def move(client, device, prop, field, value, abort, **kwargs):
 
 
 STEP_NAMES = {
+    "timed_target": "计划目标",
     "goto": "GoTo 转向", "expose": "曝光批次", "filter": "切换滤镜", "focus": "移动电调焦",
     "flat_open": "打开平场板", "flat_close": "关闭平场板",
+    "light_on": "打开平场光源", "light_off": "关闭平场光源",
     "frame": "转动场旋器", "guide": "开始导星", "stop_capture": "停止导星", "cool": "相机制冷",
     "cooler_off": "关闭制冷", "wait": "等待", "park": "停泊", "unpark": "解除停泊",
     "guide_loop": "导星循环曝光", "dither": "导星抖动",

@@ -13,7 +13,7 @@ from PyQt6.QtCore import QProcess, QSettings
 from PyQt6.QtWidgets import QApplication, QCheckBox, QPlainTextEdit, QWidget
 
 from .components import DRIVERS
-from .ui import ACCENT, MUTED, STYLE, button, column, label, row
+from .ui import ACCENT, MUTED, STYLE, button, column, icon, label, row
 
 
 def installation_plan(directory, selected, include_phd2):
@@ -150,6 +150,7 @@ def main():
         return 0
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
+    app.setWindowIcon(icon("brand"))
     installer = Installer(directory)
     installer.show()
     return app.exec()

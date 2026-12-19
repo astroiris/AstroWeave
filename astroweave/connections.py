@@ -12,6 +12,7 @@ from PyQt6.QtWidgets import QWidget
 from .indi import Cancelled, EquipmentError, IndiClient
 from .phd2 import ensure_server, guide_snapshot, launch_options, request
 from .guiding import GuideMonitor
+from .manual_guiding import ManualGuideTuner
 from .components import INDI_ROOT, SIMULATORS, enabled_drivers, program
 from .ui import ACCENT, MUTED, ComboBox, button, column, label, panel, row
 
@@ -52,6 +53,7 @@ class ConnectionModel(QObject):
         self.camera_limits = {}
         self.guide = None
         self.guide_monitor = GuideMonitor(settings, self)
+        self.guide_tuner = ManualGuideTuner(self)
         self.active = False
         self.simulator = QProcess(self)
         self.simulator.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
@@ -115,6 +117,8 @@ class ConnectionModel(QObject):
             self.operate({role: ""}, True)
 
     def operate(self, choices, connect):
+        if self.session.operation is not None:
+            return
         host, port = server_address(self.settings)
         guide_host, guide_port = guide_address(self.settings)
         guide_profile = self.settings.value("devices/guide/profile", "", type=str).strip()
@@ -181,10 +185,12 @@ class ConnectionModel(QObject):
                         for name, device in result.equipment.items():
                             if "camera" in device.roles and device.connected:
                                 exposure = client.vectors.get((name, "CCD_EXPOSURE"))
+                                streaming = client.vectors.get((name, "STREAMING_EXPOSURE"))
                                 gain = client.camera_control(name, "GAIN")
                                 result.camera_limits[name] = (
                                     exposure.bounds.get("CCD_EXPOSURE_VALUE") if exposure else None,
-                                    gain[2] if gain else None)
+                                    gain[2] if gain else None,
+                                    streaming.bounds.get("STREAMING_EXPOSURE_VALUE") if streaming else None)
                 except Cancelled:
                     raise
                 except (EquipmentError, OSError) as error:
@@ -226,6 +232,8 @@ class ConnectionModel(QObject):
                     result.messages.append(f"PHD2 · {error}。检查 PHD2 配置和服务器开关")
             return result
 
+        if "guide" in choices or ("mount" in choices and not connect):
+            task = self.guide_tuner.handoff(task, allow_restore_failure=not connect)
         if self.session.start(task, lambda result: self.apply(result, scan_indi, connect)):
             self.active = True
             self.status.emit("正在读取设备状态…")
@@ -287,7 +295,7 @@ class ConnectionModel(QObject):
         monitor = self.guide_monitor
         monitor.profiles = result["profiles"]
         monitor.profile = result["profile"]["name"]
-        monitor.state = result["state"]
+        monitor.set_state(result["state"])
         monitor.devices_connected = result["connected"]
         self.guide = result["connected"], (f"PHD2 · {result['state']}",)
         monitor.start()

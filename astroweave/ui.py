@@ -1,14 +1,21 @@
+import re
+
 from PyQt6.QtCore import QPointF, QRectF, QSize, Qt
 from PyQt6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap
-from PyQt6.QtWidgets import QComboBox, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy, QToolButton, QVBoxLayout
+from PyQt6.QtWidgets import QApplication, QAbstractButton, QComboBox, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy, QToolButton, QVBoxLayout
+
+from . import ASSETS
 
 ACCENT = "#8ecbfa"
 TEXT = "#e8ecef"
 MUTED = "#a5b1bc"
+THEMES = {"graphite": "石墨蓝", "forest": "松林绿", "ember": "暗红"}
 
 STYLE = """
 QWidget { background: #1c1e21; color: #e8ecef; }
 QLabel, QCheckBox { background: transparent; }
+QLabel[tone="muted"] { color: #a5b1bc; }
+QLabel[tone="accent"] { color: #8ecbfa; }
 QFrame#workspaceRail { background: #15171a; border-right: 1px solid #30353b; }
 QFrame#deviceRail { background: #222529; border-right: 1px solid #343a42; }
 QFrame#panel { background: #22262a; border: 1px solid #353d45; border-radius: 3px; }
@@ -25,6 +32,13 @@ QSpinBox:focus, QDoubleSpinBox:focus, QListWidget:focus { border-color: #8ecbfa;
 QPushButton:disabled { color: #9ca5ae; background: #25282c; border-color: #373e46; }
 QPushButton#primary { background: #225779; color: #f1f7fc; border-color: #3c789f; font-weight: 600; }
 QPushButton#primary:hover { background: #2a6b94; }
+QSlider#captureSlider::groove:horizontal { height: 5px; background: #15181b; border-radius: 2px; }
+QSlider#captureSlider::sub-page:horizontal { background: #548eb4; border-radius: 2px; }
+QSlider#captureSlider::handle:horizontal {
+    background: #84bbda; border: 1px solid #afcfe1; width: 15px; margin: -6px 0; border-radius: 4px;
+}
+QSlider#captureSlider::handle:horizontal:hover { background: #b6d9ed; }
+QSlider#captureSlider::handle:horizontal:disabled { background: #4a5259; border-color: #515961; }
 QPushButton#chartTool { padding: 3px 9px; }
 QToolButton#workspaceNav, QToolButton#deviceNav {
     padding: 5px 2px; border: 1px solid transparent; border-radius: 3px;
@@ -61,6 +75,28 @@ QToolTip { color: #e8ecef; background: #2b343d; border: 1px solid #566270; paddi
 """
 
 
+def theme_color(color, theme):
+    if theme not in ("forest", "ember"):
+        return color
+    base = QColor(color)
+    hue, saturation = (157, 95) if theme == "forest" else (4, 150)
+    # Retain the contrast hierarchy of the base palette for borders, surfaces and text.
+    level = base.lightness()
+    if theme == "ember" and level > 145:
+        level = round(145 + (level - 145) * .62)
+    return QColor.fromHsl(hue, saturation if base.saturation() > 60 else saturation // 2, level).name()
+
+
+def apply_theme(window, theme):
+    app = QApplication.instance()
+    app.setProperty("interfaceTheme", theme)
+    window.setStyleSheet(re.sub(r"#[0-9a-fA-F]{6}\b", lambda m: theme_color(m[0], theme), STYLE))
+    for control in window.findChildren(QAbstractButton):
+        glyph = control.property("glyph")
+        if glyph:
+            control.setIcon(navigation_icon(glyph) if isinstance(control, QToolButton) else icon(glyph))
+
+
 class ComboBox(QComboBox):
     def wheelEvent(self, event):
         # Leave scrolling to the parent panel or the opened menu's list.
@@ -74,7 +110,10 @@ def label(text: str, size: int = 13, color: str = TEXT, weight=QFont.Weight.Norm
     font.setPixelSize(size)
     font.setWeight(weight)
     widget.setFont(font)
-    widget.setStyleSheet(f"color: {color}; font-size: {size}px;")
+    if color in (TEXT, MUTED, ACCENT):
+        widget.setProperty("tone", {TEXT: "text", MUTED: "muted", ACCENT: "accent"}[color])
+    else:
+        widget.setStyleSheet(f"color: {color};")
     return widget
 
 
@@ -110,6 +149,7 @@ def button(text: str, icon_name: str | None = None, kind: str = "") -> QPushButt
     widget.setObjectName(kind)
     widget.setCursor(Qt.CursorShape.PointingHandCursor)
     if icon_name:
+        widget.setProperty("glyph", icon_name)
         widget.setIcon(icon(icon_name))
     return widget
 
@@ -120,10 +160,8 @@ def navigation_button(title, glyph, role):
     button.setText(title)
     button.setAccessibleName(title)
     button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
-    symbol = QIcon()
-    symbol.addPixmap(icon_pixmap(glyph, MUTED), QIcon.Mode.Normal, QIcon.State.Off)
-    symbol.addPixmap(icon_pixmap(glyph), QIcon.Mode.Normal, QIcon.State.On)
-    button.setIcon(symbol)
+    button.setProperty("glyph", glyph)
+    button.setIcon(navigation_icon(glyph))
     button.setIconSize(QSize(23, 23))
     button.setMinimumHeight(54)
     button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -133,11 +171,21 @@ def navigation_button(title, glyph, role):
     return button
 
 
+def navigation_icon(glyph):
+    symbol = QIcon()
+    symbol.addPixmap(icon_pixmap(glyph, MUTED), QIcon.Mode.Normal, QIcon.State.Off)
+    symbol.addPixmap(icon_pixmap(glyph), QIcon.Mode.Normal, QIcon.State.On)
+    return symbol
+
+
 def icon(name: str, color: str = ACCENT) -> QIcon:
+    if name == "brand":
+        return QIcon(str(ASSETS / "astroweave.png"))
     return QIcon(icon_pixmap(name, color, 40))
 
 
 def icon_pixmap(name: str, color: str = ACCENT, size: int = 40) -> QPixmap:
+    color = theme_color(color, QApplication.instance().property("interfaceTheme"))
     pixmap = QPixmap(size, size)
     pixmap.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pixmap)
@@ -154,22 +202,7 @@ def icon_pixmap(name: str, color: str = ACCENT, size: int = 40) -> QPixmap:
     def box(x, y, width, height):
         painter.drawRoundedRect(QRectF(x, y, width, height), 1.8, 1.8)
 
-    if name == "brand":
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor("#213a4f"))
-        painter.drawRoundedRect(QRectF(0, 0, 24, 24), 6, 6)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.setPen(QPen(QColor(color), 1.15, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-        painter.save()
-        painter.translate(12, 12)
-        painter.rotate(-36)
-        painter.drawEllipse(QRectF(-8.2, -3.3, 16.4, 6.6))
-        painter.restore()
-        line(12, 5, 12, 19)
-        line(7, 12, 17, 12)
-        painter.setBrush(QColor("#e3f2ff"))
-        circle(12, 12, 1.3)
-    elif name == "equipment":
+    if name == "equipment":
         box(3, 4, 18, 13)
         line(8, 21, 16, 21)
         line(12, 17, 12, 21)

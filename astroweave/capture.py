@@ -3,10 +3,12 @@ import re
 from PyQt6.QtCore import QSignalBlocker, QTimer, Qt, pyqtSignal
 from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import (
-    QButtonGroup, QFrame, QLineEdit, QListWidget, QListWidgetItem, QStackedWidget, QTabWidget, QWidget,
+    QButtonGroup, QCheckBox, QFrame, QLineEdit, QListWidget, QListWidgetItem, QStackedWidget, QTabWidget, QWidget,
 )
 
+from .autofocus import autofocus
 from .connections import ConnectionModel
+from .coordinate_target import CoordinateDialog
 from .devices import DeviceWorkspace
 from .imaging import ImagingPage
 from .observing import rig_settings, run_steps
@@ -40,8 +42,10 @@ class CapturePage(QWidget):
         self.session = Session(self)
         self.connections = ConnectionModel(settings, self.session)
         self.devices = DeviceWorkspace(settings, self.connections)
+        self.devices.device_forms["focus"].autofocus.requested.connect(self.run_autofocus)
         self.atlas_page = SkyPage(settings, self.session, self.connections)
         self.imaging = ImagingPage(settings, self.session)
+        self.imaging.sequence.guide_tuner = self.connections.guide_tuner
         self.mount = self.devices.device_forms["mount"].mount_panel
         self.imaging.snapshot.new_exposure.connect(lambda: self.mount.set_solution(None))
         self.imaging.snapshot_solved.connect(self.mount.set_solution)
@@ -49,13 +53,18 @@ class CapturePage(QWidget):
                                    self.atlas_page.apply_settings, self.connections.set_server,
                                    self.imaging.snapshot.preview_preferences, self.connections)
         self.connections.saved.connect(self.imaging.snapshot.reload_filters)
-        self.connections.changed.connect(self.update_camera_limits)
+        self.connections.changed.connect(self.update_capture_controls)
+        self.connections.changed.connect(self.imaging.snapshot.refresh_sync)
         self.devices.settings_requested.connect(self.open_server_settings)
         self.devices.overview.drivers_requested.connect(self.open_driver_settings)
         self.devices.command.connect(self.run_device_command)
-        self.devices.preset_saved.connect(self.device_saved)
+        self.devices.defaults_requested.connect(self.open_defaults)
+        self.devices.preview_requested.connect(self.open_snapshot)
+        self.options.presets.saved.connect(self.device_saved)
         self.atlas_page.target_chosen.connect(self.use_target)
-        self.atlas_page.goto_started.connect(lambda: self.mount.set_solution(None))
+        self.atlas_page.goto_started.connect(self.invalidate_pointing)
+        self.imaging.sequence.mount_motion_requested.connect(self.invalidate_pointing)
+        self.imaging.sequence.site_requested.connect(self.open_site_settings)
         for index, (title, glyph, page) in enumerate((
             ("设备", "equipment", self.devices),
             ("星图", "atlas", self.atlas_page),
@@ -86,36 +95,75 @@ class CapturePage(QWidget):
         self.options.tabs.setCurrentIndex(0)
         self.navigation.button(3).setChecked(True)
 
+    def open_site_settings(self):
+        self.options.tabs.setCurrentIndex(2)
+        self.navigation.button(3).setChecked(True)
+        self.options.site.status.setText("请保存观测地点的经纬度，然后返回拍摄计划")
+
     def open_driver_settings(self):
         self.options.tabs.setCurrentWidget(self.options.tabs.widget(5))
         self.navigation.button(3).setChecked(True)
 
+    def open_defaults(self, device):
+        self.options.presets.select_device(device)
+        self.options.tabs.setCurrentWidget(self.options.presets)
+        self.navigation.button(3).setChecked(True)
+
+    def open_snapshot(self):
+        self.imaging.tabs.setCurrentIndex(0)
+        self.navigation.button(2).setChecked(True)
+
+    def run_autofocus(self, options):
+        panel = self.devices.device_forms["focus"].autofocus
+        rig = rig_settings(self.settings)
+        self.session.start(lambda cancel, progress, _image: autofocus(
+            rig, options, cancel, progress, panel.measured.emit, panel.backlash.emit))
+
     def run_device_command(self, kind, value):
+        if self.session.operation is not None:
+            return
         fields = {"cool": "temperature", "frame": "angle", "focus": "position", "filter": "slot", "mount_jog": "direction"}
         step = {"kind": kind}
         if kind in fields:
             step[fields[kind]] = value
         rig = rig_settings(self.settings)
         refresh = None if kind in ("guide", "stop_capture", "dither", "guide_loop") else self.refresh_device_status
-        if self.session.start(lambda cancel, progress, image: run_steps(
-                [step], rig, {}, False, cancel, progress, image), refresh):
+        def task(cancel, progress, image):
+            return run_steps([step], rig, {}, False, cancel, progress, image)
+        if kind in ("guide", "stop_capture", "guide_loop", "park", "unpark", "mount_jog"):
+            task = self.connections.guide_tuner.handoff(task, allow_restore_failure=kind == "stop_capture")
+        if self.session.start(task, refresh):
             if kind in ("mount_jog", "park", "unpark"):
-                self.mount.set_solution(None)
+                self.invalidate_pointing()
 
-    def update_camera_limits(self):
+    def invalidate_pointing(self):
+        self.mount.set_solution(None)
+        self.imaging.snapshot.set_solved_frame(None)
+
+    def update_capture_controls(self):
         camera = self.connections.selections["camera"]
-        limits = self.connections.camera_limits.get(camera, (None, None))
-        if limits != self.imaging.snapshot.capture_limits:
-            self.imaging.snapshot.set_camera_limits(*limits)
+        exposure, gain, streaming = self.connections.camera_limits.get(camera, (None, None, None))
+        if (exposure, gain) != self.imaging.snapshot.capture_limits:
+            self.imaging.snapshot.set_camera_limits(exposure, gain)
+        self.imaging.video.set_camera_limits(streaming, gain)
+        wheel = self.connections.equipment.get(self.connections.selections["filter"])
+        slots = wheel.filter_slots if wheel and wheel.connected and self.connections.in_use("filter") else ()
+        if slots != self.imaging.snapshot.driver_slots:
+            self.imaging.snapshot.driver_slots = slots
+            self.imaging.snapshot.reload_filters()
 
     def refresh_device_status(self, _message):
         QTimer.singleShot(120, self.scan_if_visible)
 
     def device_saved(self, device):
+        self.devices.refresh_defaults(device)
+        if device == "mount":
+            self.atlas_page.load_center_default()
         if device == "filter":
             self.imaging.snapshot.reload_filters()
             self.options.files.refresh()
         if device == "guide":
+            self.connections.guide_tuner.release()
             self.connections.guide = None
             self.connections.guide_monitor.reset()
             self.connections.changed.emit()
@@ -134,6 +182,8 @@ class SkyPage(QWidget):
         self.settings, self.session, self.connections = settings, session, connections
         self.atlas = SkyAtlas()
         self.selected_target = None
+        self.coordinate_mode = False
+        self.coordinate_dialog = None
         self.goto_running = False
         self.targets = {alias.casefold(): target for alias, target in self.atlas.targets.items()}
 
@@ -159,7 +209,11 @@ class SkyPage(QWidget):
         submit = button("搜索", "search", "primary")
         submit.clicked.connect(self.find_target)
         search_layout.addWidget(submit)
+        self.by_coordinate = button("按坐标构图…")
+        self.by_coordinate.clicked.connect(self.choose_coordinates)
+        search_layout.addWidget(self.by_coordinate)
         self.hint = label("", 11, MUTED)
+        self.hint.setWordWrap(True)
         search_layout.addWidget(self.hint)
         self.results = QListWidget()
         self.results.setObjectName("atlasResults")
@@ -169,6 +223,10 @@ class SkyPage(QWidget):
         self.use_target = button("用于拍摄")
         self.use_target.clicked.connect(self.send_target)
         search_layout.addWidget(self.use_target)
+        self.center_after_goto = QCheckBox("GoTo 后自动居中")
+        self.center_after_goto.setChecked(settings.value("devices/mount/goto_center", False, type=bool))
+        self.center_after_goto.setToolTip("用主相机拍摄并解算星点，复拍确认目标位于画面中心。")
+        search_layout.addWidget(self.center_after_goto)
         actions = row(spacing=6)
         self.goto = button("GoTo 赤道仪", kind="primary")
         self.goto.clicked.connect(self.goto_target)
@@ -221,6 +279,7 @@ class SkyPage(QWidget):
         connections.changed.connect(self.update_actions)
         session.progress.connect(self.report_goto)
         session.finished.connect(self.report_goto)
+        self.center_after_goto.toggled.connect(self.update_actions)
         self.apply_settings()
         self.reset()
         site_refresh = QTimer(self)
@@ -266,7 +325,24 @@ class SkyPage(QWidget):
         if unique:
             self.results.setCurrentRow(0)
 
-    def populate_results(self, targets):
+    def load_center_default(self):
+        key = "coordinate_center" if self.coordinate_mode else "goto_center"
+        self.center_after_goto.setChecked(self.settings.value(f"devices/mount/{key}", self.coordinate_mode, type=bool))
+
+    def choose_coordinates(self):
+        if self.coordinate_dialog is None:
+            self.coordinate_dialog = CoordinateDialog(self)
+        dialog = self.coordinate_dialog
+        dialog.preview()
+        if dialog.exec() and dialog.target:
+            self.populate_results([dialog.target], coordinate=True)
+            self.results.setCurrentRow(0)
+            self.hint.setText(f"ICRS · {dialog.target[1]:.6f}°, {dialog.target[2]:+.6f}°")
+
+    def populate_results(self, targets, *, coordinate=False):
+        if self.coordinate_mode != coordinate:
+            self.coordinate_mode = coordinate
+            self.load_center_default()
         with QSignalBlocker(self.results):
             self.results.clear()
             for target in targets:
@@ -306,9 +382,14 @@ class SkyPage(QWidget):
     def update_actions(self):
         busy = self.session.operation is not None
         mount = self.connections.in_use("mount") and self.connections.current("mount")[0]
+        camera = self.connections.in_use("camera") and self.connections.current("camera")[0]
         self.use_target.setEnabled(self.selected_target is not None)
-        self.goto.setEnabled(self.selected_target is not None and bool(mount) and not busy)
-        self.goto.setToolTip("朝选中目标转向" if mount else "在「设备 → 连接」选择并连接赤道仪")
+        self.center_after_goto.setEnabled(not busy)
+        center = self.center_after_goto.isChecked()
+        self.goto.setText("GoTo 并居中" if center else "GoTo 赤道仪")
+        self.goto.setEnabled(self.selected_target is not None and bool(mount) and (not center or bool(camera)) and not busy)
+        tip = "连接主相机后可自动居中" if center and not camera else "朝选中目标转向"
+        self.goto.setToolTip(tip if mount else "在「设备 → 连接」选择并连接赤道仪")
         self.stop.setEnabled(busy and self.goto_running)
         self.survey.select_target(self.selected_target)
         if not busy:
@@ -334,14 +415,15 @@ class SkyPage(QWidget):
             self.goto_status.setText(message)
 
     def goto_target(self):
-        if not self.selected_target:
+        if not self.selected_target or self.session.operation is not None:
             return
         name, ra, dec = self.selected_target
         rig = rig_settings(self.settings)
         self.goto_running = True
-        step = {"kind": "goto", "target": name, "ra": ra, "dec": dec}
-        if self.session.start(lambda cancel, progress, image: run_steps(
-                [step], rig, {}, False, cancel, progress, image)):
+        step = {"kind": "goto", "target": name, "ra": ra, "dec": dec, "center": self.center_after_goto.isChecked()}
+        def task(cancel, progress, image):
+            return run_steps([step], rig, {}, False, cancel, progress, image)
+        if self.session.start(self.connections.guide_tuner.handoff(task)):
             self.goto_started.emit()
         else:
             self.goto_running = False

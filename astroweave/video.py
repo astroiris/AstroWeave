@@ -2,8 +2,10 @@
 
 from base64 import b64decode
 from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePosixPath
+from queue import Empty
 from struct import unpack_from
 from threading import Event
 from time import monotonic
@@ -16,6 +18,14 @@ from PyQt6.QtGui import QImage
 from .exposure import bayer_rgb
 from .indi import Cancelled, EquipmentError, IndiClient, MAX_BLOB, check_cancel
 from .observing import camera_bayer
+
+
+@dataclass(frozen=True)
+class VideoRecording:
+    directory: str
+    duration: int
+    exposure: float
+    gain: int
 
 
 def video_image(extension, data, width, height, pattern):
@@ -101,17 +111,24 @@ def preview_pump(client, name, image_ready):
             return False
         if image.isNull():
             return False
-        next_frame = monotonic() + .15
+        next_frame = monotonic() + .08
         image_ready(image, "")
         return True
 
     return preview
 
 
-def preview_video(rig, exposure, cancel, progress, image_ready):
+def configure_video(client, name, exposure, gain):
+    client.command(name, "STREAMING_EXPOSURE", {"STREAMING_EXPOSURE_VALUE": exposure})
+    if gain >= 0:
+        client.set_camera_control(name, "GAIN", gain)
+
+
+def preview_video(rig, exposure, cancel, progress, image_ready, *, gain=-1, adjustments=None):
     name = rig["names"]["camera"]
     if not name:
         raise EquipmentError("请先在「设备」中选择并连接相机")
+    recording = None
     with IndiClient(rig["host"], rig["port"], cancel) as client:
         if not client.equipment(name).connected:
             raise EquipmentError("相机未连接")
@@ -121,20 +138,51 @@ def preview_video(rig, exposure, cancel, progress, image_ready):
         record = client.vectors.get((name, "RECORD_STREAM"))
         if record and record.values.get("RECORD_OFF") != "On":
             raise EquipmentError("相机正在录制")
-        client.command(name, "STREAMING_EXPOSURE", {"STREAMING_EXPOSURE_VALUE": exposure})
         try:
-            with video_stream(client, name):
-                next_image = preview_pump(client, name, image_ready)
-                client.wait(lambda: True if next_image() else None, exposure + 10, "等待视频预览帧")
-                progress("实时预览中")
-                while not cancel.is_set():
-                    client.wait(lambda: True if next_image() else None, exposure + 10, "等待视频预览帧")
+            while not cancel.is_set():
+                configure_video(client, name, exposure, gain)
+                with video_stream(client, name):
+                    next_image = preview_pump(client, name, image_ready)
+                    deadline = monotonic() + exposure + 10
+                    receiving = False
+
+                    def activity():
+                        nonlocal deadline, receiving
+                        requested = (exposure, gain)
+                        if adjustments is not None:
+                            try:
+                                while True:
+                                    requested = adjustments.get_nowait()
+                                    if isinstance(requested, VideoRecording):
+                                        return requested
+                            except Empty:
+                                pass
+                        if requested != (exposure, gain):
+                            return requested
+                        if next_image():
+                            deadline = monotonic() + exposure + 10
+                            if not receiving:
+                                progress("实时预览中")
+                                receiving = True
+                        elif monotonic() >= deadline:
+                            raise EquipmentError("等待视频预览帧超时")
+                        return None
+
+                    updated = client.wait(activity, float("inf"), "等待视频预览或参数调整")
+                if isinstance(updated, VideoRecording):
+                    recording = updated
+                    break
+                exposure, gain = updated
+                progress("正在应用视频参数…")
         except Cancelled:
             pass
+    if recording is not None:
+        return record_ser(rig, recording.directory, recording.exposure, recording.duration,
+                          cancel, progress, image_ready, gain=recording.gain)
     return "已停止预览"
 
 
-def record_ser(rig, directory, exposure, duration, cancel, progress, image_ready=None):
+def record_ser(rig, directory, exposure, duration, cancel, progress, image_ready=None, *, gain=-1):
     name = rig["names"]["camera"]
     if not name:
         raise EquipmentError("请先在「设备」中选择并连接相机")
@@ -160,7 +208,7 @@ def record_ser(rig, directory, exposure, duration, cancel, progress, image_ready
         if record.values.get("RECORD_OFF") != "On" or record.state == "Busy":
             raise EquipmentError("相机已经在录制")
         client.select(name, "CCD_STREAM_RECORDER", "SER")
-        client.command(name, "STREAMING_EXPOSURE", {"STREAMING_EXPOSURE_VALUE": exposure})
+        configure_video(client, name, exposure, gain)
         client.command(name, "RECORD_FILE", {"RECORD_FILE_DIR": directory, "RECORD_FILE_NAME": stem})
         client.command(name, "RECORD_OPTIONS", {"RECORD_DURATION": duration})
         live_preview = image_ready and (name, "CCD_VIDEO_STREAM") in client.vectors

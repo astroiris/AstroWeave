@@ -7,9 +7,10 @@ from astropy import units as u
 from astropy.coordinates import Angle
 from astropy.time import Time
 from astropy.utils import iers
-from PyQt6.QtCore import QTimer, pyqtSignal
+from PyQt6.QtCore import QTimer, Qt, pyqtSignal
+from PyQt6.QtGui import QFont
 from PyQt6.QtNetwork import QAbstractSocket, QTcpSocket
-from PyQt6.QtWidgets import QGridLayout, QWidget
+from PyQt6.QtWidgets import QFrame, QGridLayout, QWidget
 
 from .connections import server_address
 from .indi import EquipmentError, IndiClient
@@ -23,11 +24,12 @@ def hms(hours):
     return f"{hour:02d}:{minute:02d}:{seconds:02d}"
 
 
-class MountPanel(QWidget):
+class MountPanel(QFrame):
     jog_requested = pyqtSignal(str)
 
     def __init__(self, settings, model):
         super().__init__()
+        self.setObjectName("panel")
         self.settings, self.model = settings, model
         self.endpoint = None
         self.reader = None
@@ -39,28 +41,44 @@ class MountPanel(QWidget):
         self.socket.disconnected.connect(self.clear_reading)
         self.socket.readyRead.connect(self.read)
 
-        layout = column(self, spacing=6)
-        layout.addWidget(label("手动控制", 15))
+        layout = column(self, (14, 12, 14, 14), 10)
+        layout.addWidget(label("手动控制", 23, weight=QFont.Weight.DemiBold))
         workspace = row(spacing=20)
         pad = QGridLayout()
-        pad.setSpacing(4)
+        pad.setSpacing(8)
         self.directions = {}
         for direction, caption, y, x in (
                 ("NORTH", "↑ 北", 0, 1), ("WEST", "← 西", 1, 0),
                 ("EAST", "东 →", 1, 2), ("SOUTH", "↓ 南", 2, 1)):
             action = button(caption)
+            font = action.font()
+            font.setPixelSize(24)
+            font.setWeight(QFont.Weight.DemiBold)
+            action.setFont(font)
+            action.setMinimumSize(86, 58)
             action.setToolTip("点按移动约 0.5 秒，优先使用驱动的微调速率")
             action.clicked.connect(lambda checked=False, key=direction: self.jog_requested.emit(key))
             pad.addWidget(action, y, x)
             self.directions[direction] = action
-        workspace.addLayout(pad)
+        keypad = QWidget()
+        keypad_layout = column(keypad)
+        keypad_layout.addLayout(pad)
+        keypad_layout.setAlignment(pad, Qt.AlignmentFlag.AlignCenter)
+        workspace.addWidget(keypad, 1)
         readings = panel()
-        information = column(readings, (10, 6, 10, 6), 4)
-        self.sidereal = label("", 12)
-        self.solar = label("", 12)
-        self.coords = label("", 13, ACCENT)
-        self.source = label("", 11, MUTED)
-        for widget in (self.sidereal, self.solar, self.coords, self.source):
+        information = column(readings, (12, 8, 12, 8), 5)
+        self.sidereal = label("", 19)
+        self.solar = label("", 19)
+        for clock in (self.sidereal, self.solar):
+            clock.setToolTip("使用「设置 → 观测地点」中保存的经度，或赤道仪回报的经度")
+        self.coords = label("", 24, ACCENT, QFont.Weight.DemiBold)
+        self.source = label("", 15, MUTED)
+        self.source.setWordWrap(True)
+        self.guide_rates = label("", 15)
+        self.guide_rates.setWordWrap(True)
+        self.guide_rates.setAccessibleName("赤道仪脉冲导星倍率")
+        self.guide_rates.setToolTip("倍率以恒星时速率为单位。更改赤道仪导星倍率后，请在 PHD2 中重新校准。")
+        for widget in (self.sidereal, self.solar, self.coords, self.source, self.guide_rates):
             information.addWidget(widget)
         workspace.addWidget(readings, 1)
         layout.addLayout(workspace)
@@ -121,6 +139,29 @@ class MountPanel(QWidget):
     def vector(self, name):
         return self.reader.vectors.get((self.endpoint[2], name)) if self.reader else None
 
+    def guide_rate_text(self):
+        connection = self.vector("CONNECTION")
+        if (not connection or connection.state not in ("Ok", "Idle")
+                or connection.values.get("CONNECT") != "On"):
+            return "导星倍率 · 等待赤道仪连接"
+        rates = self.vector("GUIDE_RATE")
+        if rates is None or rates.kind != "Number" or rates.permission == "wo":
+            return "导星倍率 · 驱动未报告"
+        if rates.state == "Alert":
+            return "导星倍率 · 驱动报告异常"
+        if rates.state == "Busy":
+            return "导星倍率 · 等待驱动确认"
+        axes = []
+        for axis, key in (("RA", "GUIDE_RATE_WE"), ("Dec", "GUIDE_RATE_NS")):
+            try:
+                value = float(rates.values.get(key, ""))
+            except (TypeError, ValueError):
+                value = float("nan")
+            shown = f"{value:.4g}×" if isfinite(value) and value >= 0 else "—"
+            axes.append(f"{axis} {shown}")
+        access = "（只读）" if rates.permission == "ro" else ""
+        return f"导星倍率{access} · " + "   ".join(axes)
+
     def pointing(self):
         connection = self.vector("CONNECTION")
         if connection is None or connection.state == "Alert" or connection.values.get("CONNECT") != "On":
@@ -163,6 +204,7 @@ class MountPanel(QWidget):
         self.refresh()
 
     def refresh(self, update_clock=True):
+        self.guide_rates.setText(self.guide_rate_text())
         pointing = self.pointing()
         if self.solution and self.reference is None:
             self.reference = pointing
@@ -174,10 +216,10 @@ class MountPanel(QWidget):
         if displayed:
             ra, dec, epoch = displayed
             dec_label = Angle(dec, u.deg).to_string(sep=":", precision=0, pad=True, alwayssign=True)
-            self.coords.setText(f"RA {hms(ra)}   Dec {dec_label}")
+            self.coords.setText(f"赤经  {hms(ra)}\n赤纬  {dec_label}")
             self.source.setText(f"{'单张图像解算' if self.solution else '赤道仪回报'} · {epoch}")
         else:
-            self.coords.setText("RA —   Dec —")
+            self.coords.setText("赤经  —\n赤纬  —")
             self.source.setText("等待赤道仪坐标或单张图像解算")
 
         park = self.vector("TELESCOPE_PARK")
@@ -196,7 +238,7 @@ class MountPanel(QWidget):
             longitude = self.longitude()
             if longitude is None or not isfinite(longitude):
                 self.sidereal.setText("当地恒星时 —")
-                self.solar.setText("当地平太阳时 —（请设置观测经度）")
+                self.solar.setText("当地平太阳时 —")
             else:
                 now = Time.now()
                 utc = now.to_datetime()

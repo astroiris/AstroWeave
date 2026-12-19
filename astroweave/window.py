@@ -4,7 +4,9 @@ from PyQt6.QtWidgets import QMainWindow
 
 from . import VERSION
 from .capture import CapturePage
-from .ui import MUTED, STYLE, icon, label
+from .presets import DEVICES
+from .connections import server_address
+from .ui import MUTED, apply_theme, button, icon, label
 
 
 class MainWindow(QMainWindow):
@@ -23,7 +25,6 @@ class MainWindow(QMainWindow):
                           if name in installed_fonts] or font.families())
         font.setPixelSize(13)
         self.setFont(font)
-        self.setStyleSheet(STYLE)
 
         self.capture = CapturePage(settings)
         self.setCentralWidget(self.capture)
@@ -33,21 +34,61 @@ class MainWindow(QMainWindow):
         status.setSizeGripEnabled(False)
         version = label(f"AstroWeave {VERSION}", 11, MUTED)
         version.setContentsMargins(0, 0, 8, 0)
+        self.sequence_status = button("", kind="chartTool")
+        self.sequence_status.setToolTip("查看正在执行的拍摄计划")
+        self.sequence_status.clicked.connect(self.open_sequence)
+        status.addPermanentWidget(self.sequence_status)
+        self.sequence_status.hide()
+        self.capture.imaging.sequence.activity_changed.connect(self.show_sequence_status)
+        self.equipment_status = button("", "equipment", "chartTool")
+        self.equipment_status.setAccessibleName("查看设备连接状态")
+        self.equipment_status.clicked.connect(self.open_connections)
+        status.addPermanentWidget(self.equipment_status)
+        self.capture.connections.changed.connect(self.refresh_connections)
+        self.refresh_connections()
         status.addPermanentWidget(version)
         self.capture.session.progress.connect(status.showMessage)
         self.capture.session.finished.connect(status.showMessage)
         self.capture.session.busy_changed.connect(self.close_when_stopped)
+        self.capture.connections.guide_tuner.session.busy_changed.connect(self.close_when_stopped)
         self.capture.atlas_page.survey.session.busy_changed.connect(self.close_when_stopped)
+        self.capture.options.theme_changed.connect(lambda theme: apply_theme(self, theme))
+        apply_theme(self, self.capture.options.theme.currentData())
         geometry = settings.value("control/window/geometry", QByteArray(), type=QByteArray)
         if geometry:
             self.restoreGeometry(geometry)
 
+    def refresh_connections(self):
+        model = self.capture.connections
+        host, port = server_address(self.settings)
+        configured = [device for device in DEVICES if model.in_use(device.key)]
+        connected = [device for device in configured if model.current(device.key)[0]]
+        self.equipment_status.setText(f"设备 {len(connected)}/{len(configured)} 已连接" if configured else "选择设备")
+        details = [f"INDI {host}:{port} · 最近读取的连接状态"]
+        details.extend(f"{device.name} · {model.selections[device.key]} · "
+                       + ("已连接" if device in connected else "未确认连接") for device in configured)
+        self.equipment_status.setToolTip("\n".join(details))
+
+    def open_connections(self):
+        self.capture.devices.group.button(0).setChecked(True)
+        self.capture.navigation.button(0).setChecked(True)
+
+    def show_sequence_status(self, text):
+        self.sequence_status.setText(text)
+        self.sequence_status.setVisible(bool(text))
+
+    def open_sequence(self):
+        self.capture.imaging.tabs.setCurrentWidget(self.capture.imaging.sequence)
+        self.capture.navigation.button(2).setChecked(True)
+
     def closeEvent(self, event):
         survey = self.capture.atlas_page.survey
-        if self.capture.session.operation is not None or survey.session.operation is not None:
+        tuner = self.capture.connections.guide_tuner
+        if any(session.operation is not None for session in (self.capture.session, survey.session, tuner.session)):
             event.ignore()
             self.closing_after_stop = True
             self.capture.session.stop()
+            tuner.release()
             survey.close_resources()
             return
         self.settings.setValue("control/window/geometry", self.saveGeometry())

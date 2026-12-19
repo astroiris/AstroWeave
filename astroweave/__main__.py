@@ -5,6 +5,7 @@ from PyQt6.QtWidgets import QApplication
 
 from . import VERSION
 from .window import MainWindow
+from .ui import icon
 
 
 def main() -> int:
@@ -14,6 +15,7 @@ def main() -> int:
     app.setApplicationName("AstroWeave")
     app.setApplicationVersion(VERSION)
     app.setDesktopFileName("astroweave")
+    app.setWindowIcon(icon("brand"))
     window = MainWindow(QSettings())
     window.show()
     return app.exec()
