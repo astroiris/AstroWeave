@@ -1,10 +1,25 @@
 """Serialize hardware operations and report background work to Qt."""
 
+from contextlib import contextmanager, nullcontext
+from fcntl import LOCK_EX, LOCK_NB, flock
+from pathlib import Path
 from threading import Event
 
 from PyQt6.QtCore import QObject, QThread, pyqtSignal
 
-from .indi import Cancelled
+from .indi import Cancelled, EquipmentError
+
+
+@contextmanager
+def hardware_lock():
+    path = Path.home() / ".cache" / "astroweave" / "hardware.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as lock:
+        try:
+            flock(lock, LOCK_EX | LOCK_NB)
+        except BlockingIOError as error:
+            raise EquipmentError("AstroWeave 桌面端或终端已有设备操作正在执行") from error
+        yield
 
 
 class Operation(QThread):
@@ -13,14 +28,16 @@ class Operation(QThread):
     result = pyqtSignal(object)
     failed = pyqtSignal(str)
 
-    def __init__(self, task, parent):
+    def __init__(self, task, parent, exclusive):
         super().__init__(parent)
         self.task = task
         self.cancel = Event()
+        self.exclusive = exclusive
 
     def run(self):
         try:
-            result = self.task(self.cancel, self.progress.emit, self.frame_ready.emit)
+            with hardware_lock() if self.exclusive else nullcontext():
+                result = self.task(self.cancel, self.progress.emit, self.frame_ready.emit)
         except Cancelled as error:
             self.failed.emit(str(error))
         except Exception as error:
@@ -35,15 +52,16 @@ class Session(QObject):
     frame_ready = pyqtSignal(object, str)
     finished = pyqtSignal(str)
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, exclusive=False):
         super().__init__(parent)
         self.operation = None
+        self.exclusive = exclusive
 
     def start(self, task, completed=None):
         if self.operation is not None:
             self.progress.emit("已有设备操作正在执行")
             return False
-        operation = Operation(task, self)
+        operation = Operation(task, self, self.exclusive)
         self.operation = operation
         operation.progress.connect(self.progress)
         operation.frame_ready.connect(self.frame_ready)

@@ -16,7 +16,7 @@ from .options import OptionsPage
 from .session import Session
 from .site import horizontal, site_settings
 from .survey import SurveyPage
-from .sky import STAR_NAMES, SkyAtlas, coordinates
+from .sky import REFERENCE_PLANES, STAR_NAMES, SkyAtlas, coordinates
 from .ui import ACCENT, MUTED, button, column, icon, label, navigation_button, panel, row
 
 
@@ -39,7 +39,7 @@ class CapturePage(QWidget):
         self.pages = QStackedWidget()
         self.pages.setAccessibleName("天文设备控制工作区")
 
-        self.session = Session(self)
+        self.session = Session(self, exclusive=True)
         self.connections = ConnectionModel(settings, self.session)
         self.devices = DeviceWorkspace(settings, self.connections)
         self.devices.device_forms["focus"].autofocus.requested.connect(self.run_autofocus)
@@ -209,7 +209,7 @@ class SkyPage(QWidget):
         submit = button("搜索", "search", "primary")
         submit.clicked.connect(self.find_target)
         search_layout.addWidget(submit)
-        self.by_coordinate = button("按坐标构图…")
+        self.by_coordinate = button("按坐标 GoTo…")
         self.by_coordinate.clicked.connect(self.choose_coordinates)
         search_layout.addWidget(self.by_coordinate)
         self.hint = label("", 11, MUTED)
@@ -288,6 +288,8 @@ class SkyPage(QWidget):
         site_refresh.start()
 
     def apply_settings(self):
+        self.atlas.reference_planes = tuple(key for key, _, _ in REFERENCE_PLANES
+                                            if self.settings.value("atlas/" + key, False, type=bool))
         self.atlas.show_grid = self.settings.value("atlas/grid", True, type=bool)
         self.atlas.show_lines = self.settings.value("atlas/lines", True, type=bool)
         self.atlas.show_deep_objects = self.settings.value("atlas/deep_objects", True, type=bool)

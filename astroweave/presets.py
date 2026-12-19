@@ -1,6 +1,7 @@
 """Local equipment presets for the capture workspace."""
 
 from dataclasses import dataclass
+import re
 
 from PyQt6.QtCore import QSettings, QSignalBlocker, QUrl, pyqtSignal
 from PyQt6.QtGui import QDesktopServices
@@ -30,12 +31,25 @@ FILTER_COLUMNS = (
     P("af_exposure", "对焦曝光", 0.0, 0, 600, " s", zero_text="跟随电调焦"),
 )
 MAX_FILTERS = 16
+ATR2600C_NAME = "图谱天文 ATR2600C"
+
+
+def camera_display_name(name):
+    if name.startswith("ZWO CCD ASI"):
+        return name.replace("ZWO CCD ", "ZWO ", 1)
+    model = re.fullmatch(r"(?:(?:ToupTek(?: Astro)?|ToupCam|图谱天文)(?: CCD)?\s+)?"
+                         r"(?:ATR3CMOS26000KPA|ATR2600C)(?P<suffix>(?:[ #(-].*)?)", name, re.I)
+    if model:
+        return ATR2600C_NAME + model["suffix"]
+    return name
+
+
 CAMERA_MODELS = {
-    "ToupTek Astro ATR2600C": (
+    ATR2600C_NAME: (
         {"sensor_type": "彩色", "sensor_width": 6224, "sensor_height": 4168,
          "pixel_size": 3.76, "bit_depth": "16 位", "cooler": True},
         "Sony IMX571 · 6224 × 4168 · 3.76 μm · 16-bit ADC · 支持制冷。增益、HCG/LCG、低噪声和 USB 参数以驱动回报为准。",
-        "https://www.touptekastro.com/en-eu/collections/cooled-camera/products/atr2600c"),
+        "https://touptek-astro.com.cn/manuals/ATR2600C_cn.pdf"),
     "ZWO ASI715MC": (
         {"sensor_type": "彩色", "sensor_width": 3864, "sensor_height": 2192,
          "pixel_size": 1.45, "bit_depth": "12 位", "cooler": False},
@@ -225,7 +239,7 @@ class PresetForm(QWidget):
             self.camera_model = ComboBox()
             self.camera_model.setAccessibleName("相机参考型号")
             self.camera_model.addItems(CAMERA_MODELS)
-            name = model.selections["camera"].replace("ZWO CCD ", "ZWO ", 1)
+            name = camera_display_name(model.selections["camera"])
             if name in CAMERA_MODELS:
                 self.camera_model.setCurrentText(name)
             model_row.addWidget(self.camera_model, 1)

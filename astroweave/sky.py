@@ -5,6 +5,9 @@ import json
 import math
 from functools import cache
 
+from astropy import units as u
+from astropy.coordinates import BarycentricMeanEcliptic, Galactic, ICRS, SkyCoord
+import numpy as np
 from PyQt6.QtCore import QPointF, QRect, QRectF, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QPainter, QPen, QPixmap, QRadialGradient
 from PyQt6.QtWidgets import QWidget
@@ -16,6 +19,20 @@ STAR_NAMES = {
     97649: "牛郎星", 11767: "北极星", 24608: "五车二", 21421: "毕宿五",
     37279: "南河三", 102098: "天津四", 69673: "大角星",
 }
+
+REFERENCE_PLANES = (
+    ("equator", "天赤道（ICRS）", "#82caca"),
+    ("ecliptic", "黄道（J2000 平黄道）", "#f0b977"),
+    ("galactic", "银道面（银纬 0°）", "#d5a0d9"),
+)
+
+
+@cache
+def plane_points(key):
+    frames = {"equator": ICRS(), "ecliptic": BarycentricMeanEcliptic(equinox="J2000"), "galactic": Galactic()}
+    lon = np.linspace(0, 360, 721)
+    coords = SkyCoord(lon * u.deg, np.zeros_like(lon) * u.deg, frame=frames[key]).icrs
+    return tuple(zip(coords.ra.deg.tolist(), coords.dec.deg.tolist()))
 
 
 def ra_delta(ra, center):
@@ -93,6 +110,7 @@ class SkyAtlas(QWidget):
         self.setCursor(Qt.CursorShape.OpenHandCursor)
         self.stars, self.names, self.constellations, self.targets, self.deep_objects = load_catalogue()
         self.show_grid = True
+        self.reference_planes = ()
         self.show_lines = True
         self.show_deep_objects = True
         self.show_deep_labels = True
@@ -206,7 +224,7 @@ class SkyAtlas(QWidget):
 
     def paintEvent(self, _event):
         key = (self.size(), self.devicePixelRatioF(), self.ra, self.dec, self.field,
-               self.show_grid, self.show_lines, self.show_deep_objects, self.show_deep_labels, self.target)
+               self.show_grid, self.show_lines, self.show_deep_objects, self.show_deep_labels, self.reference_planes, self.target)
         if key != self.render_key:
             ratio = self.devicePixelRatioF()
             rendered = QPixmap(self.size() * ratio)
@@ -262,6 +280,22 @@ class SkyAtlas(QWidget):
                     painter.drawLine(QPointF(0, y), QPointF(width, y))
                     painter.setPen(grid_labels)
                     painter.drawText(QPointF(9, y - 5), f"{dec:+d}°")
+
+        for key, caption, color in REFERENCE_PLANES:
+            if key not in self.reference_planes:
+                continue
+            painter.setPen(QPen(QColor(color), 1.2, Qt.PenStyle.DashLine))
+            points = iter(plane_points(key))
+            previous = project(*next(points))
+            labeled = False
+            for coords in points:
+                point = project(*coords)
+                if abs(point.x() - previous.x()) < 180 * scale:
+                    painter.drawLine(previous, point)
+                    if not labeled and 12 < point.x() < width - 130 and 22 < point.y() < height - 25:
+                        painter.drawText(point + QPointF(4, -4), caption)
+                        labeled = True
+                previous = point
 
         if self.show_lines:
             for name, ra, dec, paths in self.constellations:

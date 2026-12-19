@@ -4,7 +4,7 @@ from PyQt6.QtWidgets import QMainWindow
 
 from . import VERSION
 from .capture import CapturePage
-from .presets import DEVICES
+from .presets import DEVICES, camera_display_name
 from .connections import server_address
 from .ui import MUTED, apply_theme, button, icon, label
 
@@ -65,8 +65,12 @@ class MainWindow(QMainWindow):
         connected = [device for device in configured if model.current(device.key)[0]]
         self.equipment_status.setText(f"设备 {len(connected)}/{len(configured)} 已连接" if configured else "选择设备")
         details = [f"INDI {host}:{port} · 最近读取的连接状态"]
-        details.extend(f"{device.name} · {model.selections[device.key]} · "
-                       + ("已连接" if device in connected else "未确认连接") for device in configured)
+        for device in configured:
+            name = model.selections[device.key]
+            if device.key == "camera":
+                name = camera_display_name(name)
+            state = "已连接" if device in connected else "未确认连接"
+            details.append(f"{device.name} · {name} · {state}")
         self.equipment_status.setToolTip("\n".join(details))
 
     def open_connections(self):
@@ -82,6 +86,11 @@ class MainWindow(QMainWindow):
         self.capture.navigation.button(2).setChecked(True)
 
     def closeEvent(self, event):
+        catalog = self.capture.options.drivers.catalog
+        if catalog.installing:
+            event.ignore()
+            catalog.raise_()
+            return
         survey = self.capture.atlas_page.survey
         tuner = self.capture.connections.guide_tuner
         if any(session.operation is not None for session in (self.capture.session, survey.session, tuner.session)):

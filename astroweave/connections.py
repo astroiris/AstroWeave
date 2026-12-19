@@ -1,11 +1,11 @@
 """Device selection and connections shared across the equipment workspace."""
 
 from dataclasses import dataclass, field
-from os import getpid
-from shutil import which
+from pathlib import Path
 from socket import create_connection
+from tempfile import TemporaryDirectory
 
-from PyQt6.QtCore import QObject, QProcess, QProcessEnvironment, QSettings, QSignalBlocker, QTimer, Qt, pyqtSignal
+from PyQt6.QtCore import QObject, QProcess, QSettings, QSignalBlocker, QTimer, Qt, pyqtSignal
 from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import QWidget
 
@@ -13,11 +13,9 @@ from .indi import Cancelled, EquipmentError, IndiClient
 from .phd2 import ensure_server, guide_snapshot, launch_options, request
 from .guiding import GuideMonitor
 from .manual_guiding import ManualGuideTuner
-from .components import INDI_ROOT, SIMULATORS, enabled_drivers, program
+from .components import LOCAL_HOSTS, SIMULATORS, enabled_drivers, local_indi_command
+from .presets import camera_display_name
 from .ui import ACCENT, MUTED, ComboBox, button, column, label, panel, row
-
-LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
-
 
 def server_address(settings):
     return (settings.value("connection/host", "localhost", type=str).strip() or "localhost",
@@ -56,6 +54,7 @@ class ConnectionModel(QObject):
         self.guide_tuner = ManualGuideTuner(self)
         self.active = False
         self.simulator = QProcess(self)
+        self.local_directory = None
         self.simulator.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         self.simulator.readyReadStandardOutput.connect(self.read_simulator_output)
         self.simulator.started.connect(self.simulator_ready)
@@ -324,24 +323,30 @@ class ConnectionModel(QObject):
 
     def start_local(self, names, mode):
         host, port = server_address(self.settings)
-        programs = [program(name) for name in ("indiserver", *names)]
-        if host not in LOCAL_HOSTS:
-            self.status.emit("本机服务需要 localhost，请在设置中修改 INDI 地址")
-        elif not all(programs):
-            missing = [name for name, path in zip(("indiserver", *names), programs) if not path]
-            self.pending_connection = None
-            self.status.emit("尚未安装驱动 " + "、".join(missing) + "，请运行完整安装包")
-        elif self.simulator.state() == QProcess.ProcessState.NotRunning:
-            self.last_simulator_output = ""
-            self.local_mode = mode
-            environment = QProcessEnvironment.systemEnvironment()
-            previous = environment.value("LD_LIBRARY_PATH")
-            environment.insert("LD_LIBRARY_PATH", str(INDI_ROOT / "lib") + (":" + previous if previous else ""))
-            self.simulator.setProcessEnvironment(environment)
-            self.simulator.start(programs[0], ["-p", str(port), "-u", f"/tmp/astroweave-indi-{getpid()}", *programs[1:]])
-            self.changed.emit()
-        else:
+        if self.simulator.state() != QProcess.ProcessState.NotRunning:
             self.status.emit("本机服务正在运行，请先在设备连接页停止本机服务")
+            return
+        self.release_local_directory()
+        directory = None
+        try:
+            directory = TemporaryDirectory(prefix="astroweave-indi-")
+            command = local_indi_command(host, port, names, Path(directory.name))
+        except (OSError, EquipmentError) as error:
+            if directory:
+                directory.cleanup()
+            self.pending_connection = None
+            self.status.emit(str(error))
+            return
+        self.local_directory = directory
+        self.last_simulator_output = ""
+        self.local_mode = mode
+        self.simulator.start(command[0], command[1:])
+        self.changed.emit()
+
+    def release_local_directory(self):
+        if self.local_directory is not None:
+            self.local_directory.cleanup()
+            self.local_directory = None
 
     def simulator_ready(self):
         self.changed.emit()
@@ -368,12 +373,15 @@ class ConnectionModel(QObject):
             self.simulator.kill()
 
     def simulator_stopped(self, exit_code, _status):
+        self.release_local_directory()
         self.pending_connection = None
         self.reset_endpoint()
         message = self.last_simulator_output if exit_code and self.last_simulator_output else "本机服务已停止"
         self.status.emit(message)
 
-    def simulator_error(self, _error):
+    def simulator_error(self, error):
+        if error == QProcess.ProcessError.FailedToStart:
+            self.release_local_directory()
         self.pending_connection = None
         self.status.emit(f"无法运行本机服务 · {self.simulator.errorString()}")
         self.changed.emit()
@@ -426,11 +434,7 @@ class ConnectionRow(QWidget):
                 self.combo.clear()
                 self.combo.addItem("选择驱动", "")
                 for name in names:
-                    title = name
-                    if self.role == "camera" and name.startswith("ZWO CCD ASI"):
-                        title = name.replace("ZWO CCD ", "ZWO ", 1)
-                    elif self.role == "camera" and "26000KPA" in name.upper():
-                        title = "ToupTek Astro ATR2600C"
+                    title = camera_display_name(name) if self.role == "camera" else name
                     self.combo.addItem(title, name)
                     self.combo.setItemData(self.combo.count() - 1, name, Qt.ItemDataRole.ToolTipRole)
             self.combo.setCurrentIndex(max(0, self.combo.findData(selected)))

@@ -52,7 +52,7 @@ def to_icrs(system, lon, lat, hours=False, now=None):
 class CoordinateDialog(QDialog):
     def __init__(self, parent):
         super().__init__(parent)
-        self.setWindowTitle("按坐标构图")
+        self.setWindowTitle("按坐标 GoTo")
         self.target = None
         layout = column(self, (16, 14, 16, 12), 7)
         self.system = ComboBox()

@@ -3,12 +3,15 @@
 from contextlib import ExitStack, nullcontext
 from datetime import datetime
 from math import isfinite
+from pathlib import Path
 from threading import Event
 from time import monotonic, time
+import warnings
 
 from .adaptive_guide import GuideFeedback
 from astropy.coordinates import SkyCoord
 from astropy import units as u
+from astropy.utils.exceptions import AstropyUserWarning
 from .plates import center_and_scale, local_solver, solve_image
 from .presets import device_key, filter_presets
 from .exposure import FORMATS, bayer_pattern, decode_frame, filename_preview, save_frame
@@ -113,6 +116,9 @@ def preflight(steps, rig, files, save):
     if save and any(step["kind"] == "expose" for step in steps):
         if not files["directory"]:
             raise ValueError("请在「设置 → 文件与保存」指定保存目录")
+        directory = Path(files["directory"]).expanduser()
+        if directory.exists() and not directory.is_dir():
+            raise ValueError(f"图像保存路径不是文件夹 · {directory}")
         if files["format"] not in FORMATS:
             raise ValueError("请选择 FITS 或 TIFF 保存格式")
         for step in steps:
@@ -179,6 +185,25 @@ def check_window(step, seconds=0):
         raise EquipmentError("目标观测窗口已结束或剩余时间不足，请重新生成计划")
 
 
+def capture_frame(client, camera, exposure, rig, step, cancel, progress, *, bayer="", debayer=True, before_retry=None):
+    for attempt in range(2):
+        check_cancel(cancel)
+        check_window(step, exposure)
+        payload = client.take_exposure(camera, exposure, rig["camera_timeout"])
+        try:
+            with warnings.catch_warnings():
+                warnings.filterwarnings("error", message="File may have been truncated", category=AstropyUserWarning)
+                frame = decode_frame(payload, rig["preview_stretch"], bayer=bayer, debayer=debayer)
+        except (OSError, ValueError, AstropyUserWarning) as error:
+            if attempt:
+                raise EquipmentError(f"重拍后仍无法读取相机 FITS · {error}") from error
+            progress(f"相机已完成曝光，但 FITS 无法读取 · {error} · 重拍本帧一次")
+            if before_retry is not None:
+                before_retry()
+        else:
+            return payload, frame
+
+
 def center_target(client, step, rig, cancel, progress):
     mount, camera = rig["names"]["mount"], rig["names"]["camera"]
     target = SkyCoord(step["ra"], step["dec"], unit="deg", frame="icrs")
@@ -191,8 +216,7 @@ def center_target(client, step, rig, cancel, progress):
         check_cancel(cancel)
         check_window(step, exposure)
         progress(f"居中复核 {attempt + 1}/{retries + 1} · 主相机曝光 {exposure:g} s")
-        payload = client.take_exposure(camera, exposure, rig["camera_timeout"])
-        frame = decode_frame(payload, rig["preview_stretch"], debayer=False)
+        _, frame = capture_frame(client, camera, exposure, rig, step, cancel, progress, debayer=False)
         solved = solve_image(frame, cancel, progress, rig["index_dir"], (target.ra.deg, target.dec.deg), force=True)
         center, _, _ = center_and_scale(solved)
         offset = center.separation(target)
@@ -340,14 +364,18 @@ def run_steps(steps, rig, files, save, cancel, progress, image_ready, *, step_st
                                 initial_quality = feedback.wait_ready()
                             check_window(step, step["exposure"])
                             progress(f"曝光 {j+1}/{step['count']} · {step['exposure']:g} s")
-                            payload = client.take_exposure(camera, step["exposure"], rig["camera_timeout"])
-                            frame = decode_frame(payload, rig["preview_stretch"], bayer=fallback, debayer=debayer)
+                            payload, frame = capture_frame(client, camera, step["exposure"], rig, step, cancel,
+                                                           progress, bayer=fallback, debayer=debayer,
+                                                           before_retry=feedback.wait_ready if feedback else None)
                             frame_index += 1
                             destination = None
                             if save:
                                 filter_name = rig["filters"].get(step["filter_slot"],
                                              str(step["filter_slot"]) if step["filter_slot"] else "")
-                                destination = save_frame(payload, frame, files, step, filter_name, frame_index)
+                                try:
+                                    destination = save_frame(payload, frame, files, step, filter_name, frame_index)
+                                except OSError as error:
+                                    raise EquipmentError(f"图像保存失败 · {files['directory']} · {error.strerror or error}") from error
                                 progress(f"已保存 {destination.name}")
                             if feedback is not None:
                                 notice = feedback.frame_notice(initial_quality)

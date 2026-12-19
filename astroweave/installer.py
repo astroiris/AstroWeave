@@ -1,4 +1,4 @@
-"""Component selection for the distributable Debian installation bundle."""
+"""Install the base application from its verified Debian package."""
 
 import argparse
 import hashlib
@@ -9,35 +9,23 @@ import os
 import pwd
 import sys
 
-from PyQt6.QtCore import QProcess, QSettings
-from PyQt6.QtWidgets import QApplication, QCheckBox, QPlainTextEdit, QWidget
+from PyQt6.QtCore import QProcess
+from PyQt6.QtWidgets import QApplication, QPlainTextEdit, QWidget
 
-from .components import DRIVERS
 from .ui import ACCENT, MUTED, STYLE, button, column, icon, label, row
 
 
-def installation_plan(directory, selected, include_phd2):
+def installation_plan(directory):
     manifest = json.loads((directory / "manifest.json").read_text())
     if platform.machine() not in ("x86_64", "amd64"):
         raise ValueError("当前安装包适用于 x86_64 Linux")
-    packages = {"astroweave", "astroweave-driver-core"}
-    packages.update(driver.package for driver in DRIVERS if driver.key in selected)
-    if include_phd2:
-        packages.add("phd2")
-    paths = []
-    for name in sorted(packages):
-        if name == "indi-bin":
-            paths.append(name)
-            continue
-        entry = manifest["packages"][name]
-        path = directory / entry["file"]
-        if path.parent != directory or not path.is_file():
-            raise ValueError(f"找不到安装组件 {name}")
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
-        if digest != entry["sha256"]:
-            raise ValueError(f"组件校验失败 {name}")
-        paths.append(str(path))
-    return paths
+    entry = manifest["packages"]["astroweave"]
+    path = directory / entry["file"]
+    if path.parent != directory or not path.is_file():
+        raise ValueError("找不到主程序安装包")
+    if hashlib.sha256(path.read_bytes()).hexdigest() != entry["sha256"]:
+        raise ValueError("主程序安装包校验失败")
+    return [str(path)]
 
 
 class Installer(QWidget):
@@ -49,25 +37,15 @@ class Installer(QWidget):
         self.process.readyReadStandardOutput.connect(self.output)
         self.process.finished.connect(self.finished)
         self.process.errorOccurred.connect(self.failed)
-        self.setWindowTitle("安装 AstroWeave 与设备驱动")
+        self.setWindowTitle("安装 AstroWeave")
         self.setMinimumWidth(600)
         self.setStyleSheet(STYLE)
         layout = column(self, (20, 17, 20, 17), 10)
-        layout.addWidget(label("选择设备组件", 23))
-        description = label("适用于 Ubuntu 24.04 / Zorin OS 18 的 x86_64 系统。设备驱动随包提供，系统依赖由 APT 安装。", 12, MUTED)
+        layout.addWidget(label("安装 AstroWeave", 23))
+        description = label("适用于 Ubuntu 24.04 / Zorin OS 18 x86_64。需要设备驱动时，在软件的「设置 → 驱动与组件」按需下载。", 12, MUTED)
         description.setWordWrap(True)
         layout.addWidget(description)
-        self.checks = {}
-        for driver in DRIVERS:
-            check = QCheckBox(driver.title)
-            check.setToolTip(driver.description)
-            check.setChecked(driver.key in ("touptek", "zwo", "onstep"))
-            self.checks[driver.key] = check
-            layout.addWidget(check)
-        self.phd2 = QCheckBox("PHD2 导星软件")
-        self.phd2.setChecked(True)
-        layout.addWidget(self.phd2)
-        self.status = label("主程序、INDI 服务和基础协议库将一并安装。", 12, ACCENT)
+        self.status = label("将安装主程序、系统依赖和解算索引。", 12, ACCENT)
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         self.log = QPlainTextEdit()
@@ -76,7 +54,7 @@ class Installer(QWidget):
         self.log.setMinimumHeight(135)
         layout.addWidget(self.log)
         actions = row(spacing=7)
-        self.install_button = button("安装所选组件", kind="primary")
+        self.install_button = button("安装主程序", kind="primary")
         self.install_button.clicked.connect(self.install)
         actions.addWidget(self.install_button)
         self.open_button = button("打开 AstroWeave")
@@ -87,23 +65,19 @@ class Installer(QWidget):
         layout.addLayout(actions)
 
     def install(self):
-        selected = [key for key, check in self.checks.items() if check.isChecked()]
         try:
-            paths = installation_plan(self.directory, selected, self.phd2.isChecked())
+            paths = installation_plan(self.directory)
         except (OSError, ValueError, KeyError) as error:
             self.status.setText(str(error))
             return
-        self.selected = selected
         account = pwd.getpwuid(os.getuid()).pw_name
         helper = self.directory / "install-components.sh"
         if not helper.is_file():
             self.status.setText("缺少安装程序")
             return
         self.install_button.setEnabled(False)
-        for check in (*self.checks.values(), self.phd2):
-            check.setEnabled(False)
         self.log.clear()
-        self.status.setText("等待管理员认证，然后安装所选组件…")
+        self.status.setText("等待管理员认证，然后安装主程序…")
         self.process.start("pkexec", [str(helper), account, *paths])
 
     def output(self):
@@ -115,18 +89,12 @@ class Installer(QWidget):
 
     def enable_controls(self):
         self.install_button.setEnabled(True)
-        for check in (*self.checks.values(), self.phd2):
-            check.setEnabled(True)
 
     def finished(self, code, status):
         self.enable_controls()
         if code != 0 or status != QProcess.ExitStatus.NormalExit:
             self.status.setText("安装未完成，请查看上方信息")
             return
-        settings = QSettings("AstroWeave", "AstroWeave")
-        for driver in DRIVERS:
-            settings.setValue(f"drivers/{driver.key}", driver.key in self.selected)
-        settings.sync()
         self.open_button.setEnabled(True)
         self.status.setText("安装完成。USB 相机可重插后识别，串口访问权限在重新登录后生效。")
 
@@ -145,7 +113,7 @@ def main():
     args = parser.parse_args()
     directory = args.directory.resolve()
     if args.check:
-        for path in installation_plan(directory, [driver.key for driver in DRIVERS], True):
+        for path in installation_plan(directory):
             print(Path(path).name)
         return 0
     app = QApplication(sys.argv)

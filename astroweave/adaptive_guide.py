@@ -126,28 +126,57 @@ class GuideFeedback:
                 self.initial["exposure"] = self.call("get_exposure")
                 if self.adjust_exposure:
                     self.durations = sorted(v for v in self.call("get_exposure_durations") if v > 0)
-            with create_connection(self.address, timeout=3) as wire:
-                wire.settimeout(.25)
-                buffer = b""
-                while not self.stop.is_set() and not self.cancel.is_set() and not self.ended.is_set():
-                    try:
-                        block = wire.recv(16384)
-                    except timeout:
-                        continue
-                    if not block:
-                        raise EquipmentError("PHD2 反馈连接中断")
-                    buffer += block
-                    if len(buffer) > 1000000:
-                        raise EquipmentError("PHD2 事件过长")
-                    while b"\n" in buffer and not self.ended.is_set():
-                        line, buffer = buffer.split(b"\n", 1)
-                        if line.strip():
-                            self.event(json.loads(line))
+            self.watch_events()
         except Exception as error:
             if not self.stop.is_set() and not self.cancel.is_set():
                 with self.lock:
                     self.error = str(error)
                 self.progress(f"导星反馈中断 · {error}")
+
+    def watch_events(self):
+        reconnect_deadline = None
+        while not self.stop.is_set() and not self.cancel.is_set() and not self.ended.is_set():
+            try:
+                if reconnect_deadline and self.adjust and self.call("get_profile")["id"] != self.profile:
+                    raise EquipmentError("PHD2 配置已更换，已停止自动恢复导星反馈")
+                with create_connection(self.address, timeout=min(3, self.timeout)) as wire:
+                    wire.settimeout(.25)
+                    if reconnect_deadline:
+                        self.progress("已重新连接 PHD2，等待连续三帧稳定导星")
+                    self.read_events(wire)
+            except OSError as error:
+                if self.stop.is_set() or self.cancel.is_set():
+                    return
+                if self.last or reconnect_deadline is None:
+                    reconnect_deadline = monotonic() + self.timeout
+                    self.progress(f"PHD2 反馈连接中断，正在尝试重连 · {error}")
+                self.interrupt()
+                self.active = False
+                self.settling = False
+                self.last_frame = self.time_origin = self.previous_timing = None
+                self.periods.clear()
+                with self.lock:
+                    self.last = 0
+                if monotonic() >= reconnect_deadline:
+                    raise EquipmentError("PHD2 反馈连接未能恢复，请检查 PHD2 和网络") from error
+                self.stop.wait(.25)
+
+    def read_events(self, wire):
+        buffer = b""
+        while not self.stop.is_set() and not self.cancel.is_set() and not self.ended.is_set():
+            try:
+                block = wire.recv(16384)
+            except timeout:
+                continue
+            if not block:
+                raise ConnectionError("PHD2 关闭了事件连接")
+            buffer += block
+            if len(buffer) > 1000000:
+                raise EquipmentError("PHD2 事件过长")
+            while b"\n" in buffer and not self.ended.is_set():
+                line, buffer = buffer.split(b"\n", 1)
+                if line.strip():
+                    self.event(json.loads(line))
 
     def interrupt(self):
         with self.lock:

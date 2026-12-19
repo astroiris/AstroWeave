@@ -11,6 +11,7 @@ from PyQt6.QtWidgets import QCheckBox, QFileDialog, QLineEdit, QTabWidget, QWidg
 from .presets import DevicePresets, filter_presets
 from .exposure import DEFAULT_PATTERN, FORMATS, PREFIX, filename_preview
 from .site import SITE_FIELDS
+from .sky import REFERENCE_PLANES
 from .components import DriverOptions
 from .parameters import Parameter as P, add_fields, field_value, form_layout, watch
 from .ui import ACCENT, MUTED, THEMES, ComboBox, button, column, label, panel, row, scrollable
@@ -179,10 +180,12 @@ class OptionsPage(QWidget):
         self.tabs.addTab(scrollable(self.preview), "拍摄预览")
         view = panel()
         controls = column(view, (13, 12, 13, 14), 9)
-        for caption, key in (("显示赤道网格", "atlas/grid"), ("显示星座连线", "atlas/lines"),
-                             ("显示深空目标", "atlas/deep_objects"), ("显示深空目标编号", "atlas/deep_labels")):
+        layers = [("显示赤道网格", "atlas/grid", True), ("显示星座连线", "atlas/lines", True),
+                  ("显示深空目标", "atlas/deep_objects", True), ("显示深空目标编号", "atlas/deep_labels", True)]
+        layers.extend((caption, "atlas/" + key, False) for key, caption, _ in REFERENCE_PLANES)
+        for caption, key, default in layers:
             check = QCheckBox(caption)
-            check.setChecked(settings.value(key, True, type=bool))
+            check.setChecked(settings.value(key, default, type=bool))
 
             def toggle(on, setting=key):
                 settings.setValue(setting, on)
