@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+launcher=$(realpath "$0")
+cd "$(dirname "$launcher")/../lib/astroweave"
+exec /usr/bin/python3 -B -s -m astroweave "$@"

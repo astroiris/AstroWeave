@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=AstroWeave
+GenericName=Astronomical Image Processing
+GenericName[zh_CN]=天文图像处理
+Comment=Calibrate, stack, and process astronomical images
+Comment[zh_CN]=校准、叠加和处理天文图像
+Exec=astroweave
+Icon=astroweave
+Terminal=false
+Categories=Education;Astronomy;
+StartupNotify=true

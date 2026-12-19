@@ -1,0 +1,9 @@
+AstroWeave scientific reference data
+
+The bundled camera response table contains approximate traces from ZWO
+manufacturer graphs. Models, chart titles, response units, and original
+source links are recorded in astroweave/assets/color_profiles.json.
+
+The color calibration tool can query sampled Gaia DR3 XP spectra hosted
+by the German Astrophysical Virtual Observatory.
+https://dc.g-vo.org/gaia/s3/ssa/info
