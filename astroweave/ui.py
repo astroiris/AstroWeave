@@ -1,92 +1,82 @@
 from PyQt6.QtCore import QPointF, QRectF, Qt
-from PyQt6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap
-from PyQt6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
+from PyQt6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap
+from PyQt6.QtWidgets import QComboBox, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
 
-from . import ASSETS
-
-ACCENT = "#91bbd8"
-TEXT = "#e5e8ed"
-MUTED = "#a5aeb9"
+ACCENT = "#b4a3ff"
+TEXT = "#f3f2fa"
+MUTED = "#a7a9bd"
 
 STYLE = """
-QWidget { background: #24272d; color: #e5e8ed; }
-QLabel, QCheckBox { background: transparent; }
-QWidget#imageWorkspace, QWidget#emptyWorkspace { background: #181a1e; }
-QWidget#emptyWorkspace QPushButton#primary { padding: 6px 18px; }
-QMenuBar { background: #272a30; padding: 1px 6px; border-bottom: 1px solid #141619; }
-QMenuBar::item { padding: 5px 11px; }
-QMenuBar::item:selected, QMenu::item:selected { background: #384853; }
-QMenu { background: #2a2d34; border: 1px solid #4b535d; padding: 4px; }
-QMenu::item { padding: 5px 25px 5px 22px; }
-QMenu::separator { height: 1px; margin: 3px 6px; background: #424850; }
-QMenu::item:disabled { color: #9ba2ad; background: transparent; }
-QToolBar#mainToolbar { background: #30343b; border: 0; border-bottom: 1px solid #131518;
-                        padding: 3px 7px; spacing: 4px; }
-QToolBar::separator { background: #4c525c; width: 1px; margin: 4px 5px; }
-QDockWidget { color: #e5e8ed; font-weight: 600; titlebar-close-icon: url("@ASSETS@/dock-close.png");
-              dockwidget-close-icon: url("@ASSETS@/dock-close.png");
-              titlebar-normal-icon: url("@ASSETS@/dock-float.png"); }
-QDockWidget::title { text-align: left; background: #30343a; border-bottom: 1px solid #15181b;
-                     padding: 5px 46px 5px 9px; }
-QDockWidget::close-button, QDockWidget::float-button {
-    border: 0; border-radius: 3px; padding: 1px; icon-size: 17px;
+QWidget {
+    background: #0e1018;
+    color: #f3f2fa;
 }
-QDockWidget::close-button:hover, QDockWidget::float-button:hover { background: #49515d; }
-QDockWidget::close-button:hover { background: #633f46; }
-QMainWindow::separator { background: #15171b; width: 5px; height: 5px; }
-QMainWindow::separator:hover { background: #526c7e; }
-QStatusBar { background: #292c32; border-top: 1px solid #141619; padding: 2px 5px; }
-QStatusBar::item { border: 0; }
-QPushButton, QToolButton, QComboBox, QSpinBox, QDoubleSpinBox, QLineEdit {
-    background: #30343c;
-    border: 1px solid #454c56;
-    border-radius: 3px;
-    padding: 4px 8px;
-    selection-background-color: #38536a;
+QLabel { background: transparent; }
+QFrame#panel { background: #161924; border: 1px solid #2a2d3e; border-radius: 13px; }
+QWidget#deviceForm, QStackedWidget#deviceForms { background: transparent; }
+QPushButton, QToolButton, QComboBox {
+    background: #1d2030;
+    border: 1px solid #32364a;
+    border-radius: 7px;
+    padding: 7px 12px;
 }
-QPushButton:hover, QToolButton:hover, QComboBox:hover { background: #3a414b; border-color: #596878; }
-QPushButton:focus, QToolButton:focus, QComboBox:focus, QSpinBox:focus,
-QDoubleSpinBox:focus, QLineEdit:focus { border-color: #91bbd8; }
-QPushButton:disabled, QToolButton:disabled, QComboBox:disabled { color: #9199a4; border-color: #373d46; }
-QToolBar QToolButton { background: transparent; border-color: transparent; padding: 4px 7px; }
-QToolBar QToolButton:hover, QToolBar QToolButton:focus { background: #414953; border-color: #647889; }
-QPushButton#primary { background: #36566d; border-color: #6c98b3; color: #f1f5f8; font-weight: 600; }
-QPushButton#primary:hover { background: #446e88; }
-QPushButton#primary:disabled { background: #2c343d; border-color: #404b55; color: #a3aab2; }
-QPushButton#process {
-    text-align: left; background: transparent; border: 1px solid transparent; padding: 4px 9px;
+QPushButton:hover, QToolButton:hover, QComboBox:hover {
+    background: #272940;
+    border-color: #515271;
 }
-QPushButton#process:hover, QPushButton#process:focus { background: #343b44; border-color: #536271; }
-QPushButton#process:checked { background: #324757; border-color: #5d8097; color: #ecf4fa; }
-QPushButton#closeParameters { padding: 1px 6px; }
-QStackedWidget { border: 0; }
+QPushButton:focus, QToolButton:focus, QComboBox:focus { border-color: #ad9aff; }
+QPushButton:disabled { background: #191b27; color: #707388; border-color: #2a2d3e; }
+QPushButton#primary {
+    background: #b5a3ff;
+    border-color: #b5a3ff;
+    color: #151126;
+    font-weight: 700;
+}
+QPushButton#primary:hover { background: #c6b8ff; }
+QPushButton#primary:focus { border-color: #ffffff; }
+QPushButton#device {
+    text-align: left;
+    background: #1b1e2c;
+    border-color: #2b2e40;
+    padding: 7px 12px;
+}
+QPushButton#device:hover, QPushButton#device:focus { border-color: #8071b2; }
+QPushButton#device:checked { color: #d1c5ff; background: #29223d; border-color: #65558e; }
 QTabWidget::pane { border: 0; }
-QTabBar::tab { background: #292c32; color: #b2bac5; border: 1px solid #181a1d;
-               padding: 5px 10px; margin-right: 1px; }
-QTabBar::tab:selected { background: #343e49; border-top: 2px solid #88afcb; color: #f0f3f7; }
-QTabBar::tab:hover { background: #3a434d; }
-QTabBar QToolButton { padding: 0; }
-QComboBox#previewMode { padding-left: 6px; }
-QComboBox QAbstractItemView { background: #2b2f36; selection-background-color: #38536a; }
-QCheckBox { spacing: 7px; }
-QCheckBox::indicator { width: 13px; height: 13px; background: #292e36; border: 1px solid #75828e; border-radius: 2px; }
-QCheckBox::indicator:checked { background: #83aec9; border-color: #c2ddeb; }
-QCheckBox:focus { color: #c7dfef; }
-QTreeWidget#library, QPlainTextEdit { background: #1d2025; border: 1px solid #373e47;
-                                      selection-background-color: #344e62; }
-QTreeWidget#library::item { min-height: 23px; }
-QHeaderView::section { background: #2c3037; border: 0; border-bottom: 1px solid #3d434e;
-                        color: #aeb9c5; padding: 4px 6px; }
-QPlainTextEdit { padding: 4px; }
-QPlainTextEdit#processLog { border: 0; }
-QScrollArea { border: 0; }
-QScrollBar:vertical { width: 9px; background: #24282e; }
-QScrollBar:horizontal { height: 9px; background: #24282e; }
-QScrollBar::handle { min-height: 22px; min-width: 22px; background: #4b5560; border-radius: 3px; }
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
-QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
-QToolTip { color: #eef2f6; background: #343b44; border: 1px solid #5d6b7a; padding: 4px; }
-""".replace("@ASSETS@", ASSETS.as_posix())
+QTabBar::tab {
+    background: #1b1e2c;
+    color: #a7a9bd;
+    border: 1px solid #2b2e40;
+    border-radius: 6px;
+    padding: 7px 14px;
+    margin: 0 5px 6px 0;
+}
+QTabBar::tab:selected { background: #29223d; color: #d1c5ff; border-color: #65558e; }
+QTabBar::tab:hover { border-color: #8071b2; }
+QTabBar QToolButton { padding: 0; border-radius: 4px; }
+QSpinBox, QDoubleSpinBox {
+    background: #1b1e2c;
+    border: 1px solid #32364a;
+    border-radius: 7px;
+    padding: 6px 8px;
+}
+QSpinBox:focus, QDoubleSpinBox:focus { border-color: #9d88ed; }
+QLineEdit {
+    background: #10131e;
+    border: 1px solid #32364a;
+    border-radius: 7px;
+    padding: 7px 10px;
+    selection-background-color: #6955a3;
+}
+QLineEdit:focus { border-color: #9d88ed; }
+QComboBox QAbstractItemView { background: #1b1e2c; selection-background-color: #473b68; }
+QToolTip { color: #f3f2fa; background: #262538; border: 1px solid #4a4563; padding: 5px; }
+QMenuBar, QStatusBar { background: #161924; }
+QMenuBar::item { padding: 4px 10px; }
+QMenu { background: #1b1e2c; border: 1px solid #43455b; }
+QMenu::item { padding: 5px 20px; }
+QMenuBar::item:selected, QMenu::item:selected { background: #3a3153; }
+"""
 
 
 class ComboBox(QComboBox):
@@ -120,12 +110,18 @@ def row(parent=None, margins=(0, 0, 0, 0), spacing=0) -> QHBoxLayout:
     return layout
 
 
+def panel():
+    frame = QFrame()
+    frame.setObjectName("panel")
+    return frame
+
+
 def button(text: str, icon_name: str | None = None, kind: str = "") -> QPushButton:
     widget = QPushButton(text)
     widget.setObjectName(kind)
     widget.setCursor(Qt.CursorShape.PointingHandCursor)
     if icon_name:
-        widget.setIcon(icon(icon_name))
+        widget.setIcon(icon(icon_name, "#18122a" if kind == "primary" else ACCENT))
     return widget
 
 
@@ -165,66 +161,38 @@ def icon_pixmap(name: str, color: str = ACCENT, size: int = 40) -> QPixmap:
         line(7, 12, 17, 12)
         painter.setBrush(QColor("#ebe5ff"))
         circle(12, 12, 1.3)
-    elif name == "image":
-        box(3, 4, 18, 16)
-        circle(16, 8.5, 1.6)
-        for segment in ((4, 17, 10, 11), (10, 11, 14, 15), (14, 15, 17, 12), (17, 12, 20, 15)):
-            line(*segment)
-    elif name == "target":
+    elif name == "camera":
+        box(3, 7, 18, 13)
+        circle(12, 13, 3.2)
+        line(7, 7, 9, 4)
+        line(9, 4, 14, 4)
+        line(14, 4, 16, 7)
+    elif name == "mount":
+        line(5, 11, 18, 5)
+        line(6, 14, 20, 8)
+        line(5, 11, 6, 14)
+        line(18, 5, 20, 8)
+        line(12, 12, 12, 15)
+        line(12, 15, 8, 21)
+        line(12, 15, 16, 21)
+    elif name == "guide":
         circle(12, 12, 6.5)
         circle(12, 12, 2)
-        for segment in ((3, 12, 7, 12), (17, 12, 21, 12), (12, 3, 12, 7), (12, 17, 12, 21)):
-            line(*segment)
-    elif name in ("split", "combine"):
-        if name == "combine":
-            painter.translate(24, 0)
-            painter.scale(-1, 1)
-        line(4, 12, 9, 12)
-        for height in (5, 12, 19):
-            line(9, 12, 15, height)
-            line(15, height, 20, height)
-    elif name == "balance":
-        for x, height in ((5, 14), (12, 8), (19, 12)):
-            line(x, 4, x, height - 2)
-            line(x, height + 2, x, 20)
-            circle(x, height, 2)
-    elif name == "background":
-        line(4, 19, 20, 19)
-        path = QPainterPath(QPointF(4, 15))
-        path.cubicTo(10, 15, 12, 7, 20, 7)
-        painter.drawPath(path)
-    elif name == "dock-close":
-        painter.setPen(QPen(QColor(color), 2., Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-        line(5, 5, 19, 19)
-        line(19, 5, 5, 19)
-    elif name == "dock-float":
-        painter.setPen(QPen(QColor(color), 2., Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-        box(3, 8, 13, 13)
-        line(10, 3, 21, 3)
-        line(21, 3, 21, 14)
-    elif name == "stop":
-        box(6, 6, 12, 12)
-    elif name == "layers":
-        for x, y in ((4, 11), (4, 16)):
-            line(x, y, 12, y + 4)
-            line(12, y + 4, 20, y)
-        for segment in ((4, 8, 12, 4), (12, 4, 20, 8), (20, 8, 12, 12), (12, 12, 4, 8)):
-            line(*segment)
-    elif name == "arrow":
-        line(4, 12, 19, 12)
-        line(14, 7, 19, 12)
-        line(14, 17, 19, 12)
-    elif name == "settings":
+        for x1, y1, x2, y2 in ((3, 12, 7, 12), (17, 12, 21, 12), (12, 3, 12, 7), (12, 17, 12, 21)):
+            line(x1, y1, x2, y2)
+    elif name == "rotate":
+        painter.drawArc(QRectF(5, 5, 14, 14), 45 * 16, 306 * 16)
+        line(17, 4, 17, 8)
+        line(17, 8, 21, 7)
+        circle(12, 12, 2)
+    elif name == "focus":
         circle(12, 12, 7)
-        circle(12, 12, 2.8)
-        for x, y in ((0, 1), (1, 0), (0, -1), (-1, 0)):
-            line(12 + 7*x, 12 + 7*y, 12 + 9*x, 12 + 9*y)
-    elif name == "folder":
-        box(3, 7, 18, 12)
-        line(4, 6, 9, 6)
-        line(9, 6, 11, 7)
-    elif name == "plus":
-        line(12, 5, 12, 19)
-        line(5, 12, 19, 12)
+        circle(12, 12, 3)
+        line(3, 12, 7, 12)
+        line(17, 12, 21, 12)
+    elif name == "filter":
+        circle(12, 12, 8)
+        for x, y in ((12, 7.7), (8.2, 14.2), (15.8, 14.2)):
+            circle(x, y, 1.65)
     painter.end()
     return pixmap

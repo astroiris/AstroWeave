@@ -1,10 +1,10 @@
 [Desktop Entry]
 Type=Application
 Name=AstroWeave
-GenericName=Astronomical Image Processing
-GenericName[zh_CN]=天文图像处理
-Comment=Calibrate, stack, and process astronomical images
-Comment[zh_CN]=校准、叠加和处理天文图像
+GenericName=Astronomical Equipment Control
+GenericName[zh_CN]=天文设备控制
+Comment=Configure astronomical equipment presets and browse the sky atlas
+Comment[zh_CN]=配置天文设备参数预设并浏览离线星图
 Exec=astroweave
 Icon=astroweave
 Terminal=false
