@@ -2,5 +2,5 @@
 
 from pathlib import Path
 
-VERSION = "0.7.0"
+VERSION = "0.16.0"
 ASSETS = Path(__file__).with_name("assets")

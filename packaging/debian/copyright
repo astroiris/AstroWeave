@@ -18,3 +18,11 @@ https://github.com/Stellarium/stellarium/tree/v25.4/skycultures/modern
 https://github.com/Stellarium/stellarium/blob/v25.4/po/stellarium-skycultures/zh_CN.po
 The extracted names and figure data are under CC BY-SA 4.0, included
 in BY-SA-4.0.txt. AstroWeave adds selected Chinese star names.
+
+The deep-sky catalogues in astroweave/assets/deep_sky.json and ngc.json.gz are derived
+from OpenNGC by Mattia Verga and contributors. AstroWeave extracts NGC entries
+with coordinates from OpenNGC v20260501, plus 127 selected Messier and other
+deep-sky objects. It converts coordinates to degrees and adds search aliases
+and Chinese common names for selected objects. This derived catalogue
+is licensed under CC BY-SA 4.0, included in BY-SA-4.0.txt.
+https://github.com/mattiaverga/OpenNGC

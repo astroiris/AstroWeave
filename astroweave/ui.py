@@ -1,81 +1,63 @@
-from PyQt6.QtCore import QPointF, QRectF, Qt
+from PyQt6.QtCore import QPointF, QRectF, QSize, Qt
 from PyQt6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap
-from PyQt6.QtWidgets import QComboBox, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
+from PyQt6.QtWidgets import QComboBox, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy, QToolButton, QVBoxLayout
 
-ACCENT = "#b4a3ff"
-TEXT = "#f3f2fa"
-MUTED = "#a7a9bd"
+ACCENT = "#8ecbfa"
+TEXT = "#e8ecef"
+MUTED = "#a5b1bc"
 
 STYLE = """
-QWidget {
-    background: #0e1018;
-    color: #f3f2fa;
+QWidget { background: #1c1e21; color: #e8ecef; }
+QLabel, QCheckBox { background: transparent; }
+QFrame#workspaceRail { background: #15171a; border-right: 1px solid #30353b; }
+QFrame#deviceRail { background: #222529; border-right: 1px solid #343a42; }
+QFrame#panel { background: #22262a; border: 1px solid #353d45; border-radius: 3px; }
+QStatusBar { background: #17191c; border-top: 1px solid #31373e; padding: 2px 7px; }
+QStatusBar::item { border: 0; }
+
+QPushButton, QComboBox, QSpinBox, QDoubleSpinBox, QLineEdit {
+    background: #292e34; border: 1px solid #424c56; border-radius: 3px; padding: 5px 9px;
+    selection-background-color: #315879;
 }
-QLabel { background: transparent; }
-QFrame#panel { background: #161924; border: 1px solid #2a2d3e; border-radius: 13px; }
-QWidget#deviceForm, QStackedWidget#deviceForms { background: transparent; }
-QPushButton, QToolButton, QComboBox {
-    background: #1d2030;
-    border: 1px solid #32364a;
-    border-radius: 7px;
-    padding: 7px 12px;
+QPushButton:hover, QComboBox:hover { background: #333c45; border-color: #586b7c; }
+QPushButton:focus, QToolButton:focus, QComboBox:focus, QLineEdit:focus,
+QSpinBox:focus, QDoubleSpinBox:focus, QListWidget:focus { border-color: #8ecbfa; }
+QPushButton:disabled { color: #9ca5ae; background: #25282c; border-color: #373e46; }
+QPushButton#primary { background: #225779; color: #f1f7fc; border-color: #3c789f; font-weight: 600; }
+QPushButton#primary:hover { background: #2a6b94; }
+QPushButton#chartTool { padding: 3px 9px; }
+QToolButton#workspaceNav, QToolButton#deviceNav {
+    padding: 5px 2px; border: 1px solid transparent; border-radius: 3px;
+    background: transparent; color: #b5bdc6;
 }
-QPushButton:hover, QToolButton:hover, QComboBox:hover {
-    background: #272940;
-    border-color: #515271;
+QToolButton#workspaceNav:hover, QToolButton#deviceNav:hover { background: #303840; color: #ecf1f5; }
+QToolButton#workspaceNav:focus, QToolButton#deviceNav:focus { border-color: #8ecbfa; }
+QToolButton#workspaceNav:checked, QToolButton#deviceNav:checked {
+    color: #b9e0ff; background: #233a4b; border-left: 2px solid #74bbea;
 }
-QPushButton:focus, QToolButton:focus, QComboBox:focus { border-color: #ad9aff; }
-QPushButton:disabled { background: #191b27; color: #707388; border-color: #2a2d3e; }
-QPushButton#primary {
-    background: #b5a3ff;
-    border-color: #b5a3ff;
-    color: #151126;
-    font-weight: 700;
-}
-QPushButton#primary:hover { background: #c6b8ff; }
-QPushButton#primary:focus { border-color: #ffffff; }
-QPushButton#device {
-    text-align: left;
-    background: #1b1e2c;
-    border-color: #2b2e40;
-    padding: 7px 12px;
-}
-QPushButton#device:hover, QPushButton#device:focus { border-color: #8071b2; }
-QPushButton#device:checked { color: #d1c5ff; background: #29223d; border-color: #65558e; }
-QTabWidget::pane { border: 0; }
-QTabBar::tab {
-    background: #1b1e2c;
-    color: #a7a9bd;
-    border: 1px solid #2b2e40;
-    border-radius: 6px;
-    padding: 7px 14px;
-    margin: 0 5px 6px 0;
-}
-QTabBar::tab:selected { background: #29223d; color: #d1c5ff; border-color: #65558e; }
-QTabBar::tab:hover { border-color: #8071b2; }
-QTabBar QToolButton { padding: 0; border-radius: 4px; }
-QSpinBox, QDoubleSpinBox {
-    background: #1b1e2c;
-    border: 1px solid #32364a;
-    border-radius: 7px;
-    padding: 6px 8px;
-}
-QSpinBox:focus, QDoubleSpinBox:focus { border-color: #9d88ed; }
-QLineEdit {
-    background: #10131e;
-    border: 1px solid #32364a;
-    border-radius: 7px;
-    padding: 7px 10px;
-    selection-background-color: #6955a3;
-}
-QLineEdit:focus { border-color: #9d88ed; }
-QComboBox QAbstractItemView { background: #1b1e2c; selection-background-color: #473b68; }
-QToolTip { color: #f3f2fa; background: #262538; border: 1px solid #4a4563; padding: 5px; }
-QMenuBar, QStatusBar { background: #161924; }
-QMenuBar::item { padding: 4px 10px; }
-QMenu { background: #1b1e2c; border: 1px solid #43455b; }
-QMenu::item { padding: 5px 20px; }
-QMenuBar::item:selected, QMenu::item:selected { background: #3a3153; }
+QComboBox::drop-down { border: none; background: transparent; width: 20px; }
+QComboBoxPrivateContainer { background: #292e34; border: 1px solid #424c56; padding: 0; }
+QComboBox QAbstractItemView { background: #292e34; color: #e8ecef; border: none;
+    outline: none; selection-background-color: #315879; selection-color: #ffffff; }
+QTabWidget::pane { border: 1px solid #353d45; }
+QTabBar::tab { background: #262a2e; color: #bac4cd; border: 1px solid #353d45; padding: 5px 9px; }
+QTabBar::tab:selected { background: #284150; color: #e5f2fc; border-bottom: 2px solid #74bbea; }
+QScrollArea { border: 0; }
+QTableWidget { background: #22262a; border: 1px solid #353d45; gridline-color: #39414a; }
+QHeaderView::section { background: #29323a; color: #e1e9f0; border: 1px solid #424c56; padding: 4px; }
+QListWidget#atlasResults { background: #1b1e22; border: 1px solid #353d45; outline: none; }
+QListWidget#atlasResults::item { padding: 6px 7px; }
+QListWidget#atlasResults::item:hover { background: #292f37; }
+QListWidget#atlasResults::item:selected { background: #284961; color: #f0f6fa; }
+QCheckBox { spacing: 8px; }
+QCheckBox::indicator { width: 14px; height: 14px; border: 1px solid #697888; border-radius: 2px; background: #22282f; }
+QCheckBox::indicator:checked { background: #78bce9; border-color: #b2deff; }
+QCheckBox::indicator:hover { border-color: #8ecbfa; }
+QScrollBar:vertical { width: 10px; background: #1b1e22; }
+QScrollBar::handle:vertical { background: #485766; min-height: 21px; border-radius: 3px; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
+QToolTip { color: #e8ecef; background: #2b343d; border: 1px solid #566270; padding: 4px; }
 """
 
 
@@ -116,13 +98,39 @@ def panel():
     return frame
 
 
+def scrollable(content):
+    view = QScrollArea()
+    view.setWidgetResizable(True)
+    view.setWidget(content)
+    return view
+
+
 def button(text: str, icon_name: str | None = None, kind: str = "") -> QPushButton:
     widget = QPushButton(text)
     widget.setObjectName(kind)
     widget.setCursor(Qt.CursorShape.PointingHandCursor)
     if icon_name:
-        widget.setIcon(icon(icon_name, "#18122a" if kind == "primary" else ACCENT))
+        widget.setIcon(icon(icon_name))
     return widget
+
+
+def navigation_button(title, glyph, role):
+    button = QToolButton()
+    button.setObjectName(role)
+    button.setText(title)
+    button.setAccessibleName(title)
+    button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+    symbol = QIcon()
+    symbol.addPixmap(icon_pixmap(glyph, MUTED), QIcon.Mode.Normal, QIcon.State.Off)
+    symbol.addPixmap(icon_pixmap(glyph), QIcon.Mode.Normal, QIcon.State.On)
+    button.setIcon(symbol)
+    button.setIconSize(QSize(23, 23))
+    button.setMinimumHeight(54)
+    button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+    button.setCheckable(True)
+    button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+    button.setCursor(Qt.CursorShape.PointingHandCursor)
+    return button
 
 
 def icon(name: str, color: str = ACCENT) -> QIcon:
@@ -148,7 +156,7 @@ def icon_pixmap(name: str, color: str = ACCENT, size: int = 40) -> QPixmap:
 
     if name == "brand":
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor("#29213f"))
+        painter.setBrush(QColor("#213a4f"))
         painter.drawRoundedRect(QRectF(0, 0, 24, 24), 6, 6)
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.setPen(QPen(QColor(color), 1.15, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
@@ -159,8 +167,36 @@ def icon_pixmap(name: str, color: str = ACCENT, size: int = 40) -> QPixmap:
         painter.restore()
         line(12, 5, 12, 19)
         line(7, 12, 17, 12)
-        painter.setBrush(QColor("#ebe5ff"))
+        painter.setBrush(QColor("#e3f2ff"))
         circle(12, 12, 1.3)
+    elif name == "equipment":
+        box(3, 4, 18, 13)
+        line(8, 21, 16, 21)
+        line(12, 17, 12, 21)
+        line(7, 13, 10, 10)
+        line(10, 10, 13, 12)
+        line(13, 12, 17, 8)
+    elif name == "atlas":
+        box(3, 3, 18, 18)
+        line(6, 16, 10, 8)
+        line(10, 8, 15, 12)
+        line(15, 12, 18, 7)
+        for x, y in ((6, 16), (10, 8), (15, 12), (18, 7)):
+            circle(x, y, .8)
+    elif name == "settings":
+        for y, x in ((6, 8), (12, 16), (18, 10)):
+            line(3, y, x - 2, y)
+            circle(x, y, 2)
+            line(x + 2, y, 21, y)
+    elif name == "search":
+        circle(10, 10, 5.8)
+        line(14.3, 14.3, 20, 20)
+    elif name == "imaging":
+        box(3, 4, 18, 16)
+        circle(16, 8, 1.2)
+        line(5, 16, 10, 11)
+        line(10, 11, 15, 16)
+        line(15, 16, 19, 12)
     elif name == "camera":
         box(3, 7, 18, 13)
         circle(12, 13, 3.2)

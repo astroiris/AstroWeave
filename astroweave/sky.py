@@ -5,7 +5,7 @@ import json
 import math
 from functools import cache
 
-from PyQt6.QtCore import QPointF, QRect, Qt, pyqtSignal
+from PyQt6.QtCore import QPointF, QRect, QRectF, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QPainter, QPen, QPixmap, QRadialGradient
 from PyQt6.QtWidgets import QWidget
 
@@ -57,23 +57,47 @@ def load_catalogue():
         for key in (name, latin, english, abbreviation):
             search[key] = (name, ra, dec)
         constellations.append((name, ra, dec, path))
-    return stars, names, constellations, search
+    with (ASSETS / "deep_sky.json").open(encoding="utf-8") as file:
+        compiled = json.load(file)
+    deep_objects = []
+    for designation, entry in compiled.items():
+        target = (entry["name"], entry["ra"], entry["dec"])
+        deep_objects.append((designation, target, entry["common"], -math.inf))
+        for name in (target[0], designation, designation.replace(" ", ""), *entry["aliases"]):
+            search[name] = target
+    with gzip.open(ASSETS / "ngc.json.gz", "rt", encoding="utf-8") as file:
+        ngc = json.load(file)
+    for designation, ra, dec, magnitude, duplicate, messier in ngc:
+        target = search.get(designation)
+        if target is None and messier:
+            target = search.get(f"M {int(messier)}") or search.get(f"M{int(messier)}")
+        if target is None:
+            target = (designation, ra, dec)
+            if not duplicate:
+                deep_objects.append((designation, target, False, magnitude))
+        search[designation] = search[designation.replace(" ", "")] = target
+    deep_objects.sort(key=lambda entry: math.inf if entry[3] is None else entry[3])
+    return stars, names, constellations, search, deep_objects
 
 
 class SkyAtlas(QWidget):
     view_changed = pyqtSignal(str, str)
+    target_picked = pyqtSignal(object)
 
     def __init__(self):
         super().__init__()
         self.setMinimumHeight(280)
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
         self.setAccessibleName("交互星图")
-        self.setToolTip("拖动平移，滚轮缩放")
+        self.setToolTip("点击选择目标，拖动平移，滚轮缩放")
         self.setCursor(Qt.CursorShape.OpenHandCursor)
-        self.stars, self.names, self.constellations, self.targets = load_catalogue()
+        self.stars, self.names, self.constellations, self.targets, self.deep_objects = load_catalogue()
         self.show_grid = True
         self.show_lines = True
+        self.show_deep_objects = True
+        self.show_deep_labels = True
         self.drag = None
+        self.moved = False
         self.render_key = None
         self.rendered = QPixmap()
         self.reset()
@@ -89,6 +113,27 @@ class SkyAtlas(QWidget):
         self.field = 64.0
         self.refresh()
 
+    def highlight(self, target):
+        self.target = target
+        self.update()
+
+    def project(self, ra, dec):
+        scale = self.width() / self.field
+        return QPointF(self.width() / 2 - ra_delta(ra, self.ra) * scale,
+                       self.height() / 2 - (dec - self.dec) * scale)
+
+    def visible_deep_objects(self):
+        half_width = self.field / 2
+        half_height = half_width * self.height() / max(self.width(), 1)
+        magnitude_limit = 9 if self.field >= 74 else 12 if self.field >= 24 else 15
+        for designation, target, common, magnitude in self.deep_objects:
+            _, ra, dec = target
+            if abs(dec - self.dec) > half_height or abs(ra_delta(ra, self.ra)) > half_width:
+                continue
+            if (magnitude is None and self.field <= 12) or (
+                    magnitude is not None and magnitude <= magnitude_limit):
+                yield designation, target, common
+
     def refresh(self):
         self.view_changed.emit(coordinates(self.ra, self.dec), f"视场 {self.field:.0f}°")
         self.update()
@@ -100,18 +145,23 @@ class SkyAtlas(QWidget):
     def wheelEvent(self, event):
         delta = event.angleDelta().y() or event.pixelDelta().y() * 8
         if delta:
-            self.zoom(1.2 ** (-delta / 120))
+            exponent = max(-48, min(48, -delta / 120))
+            self.zoom(1.2 ** exponent)
         event.accept()
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
             self.drag = event.position()
+            self.moved = False
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
             event.accept()
 
     def mouseMoveEvent(self, event):
         if self.drag is not None:
             offset = event.position() - self.drag
+            if not self.moved and offset.manhattanLength() < 5:
+                return
+            self.moved = True
             self.drag = event.position()
             degrees_per_pixel = self.field / max(self.width(), 1)
             self.ra = (self.ra + offset.x() * degrees_per_pixel) % 360
@@ -120,6 +170,8 @@ class SkyAtlas(QWidget):
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
+            if self.drag is not None and not self.moved and (event.position() - self.drag).manhattanLength() < 5:
+                self.pick_target(event.position())
             self.drag = None
             self.setCursor(Qt.CursorShape.OpenHandCursor)
 
@@ -128,19 +180,49 @@ class SkyAtlas(QWidget):
         self.setCursor(Qt.CursorShape.OpenHandCursor)
         super().hideEvent(event)
 
+    def pick_target(self, position):
+        scale = max(self.width(), 1) / self.field
+        ra = (self.ra + (self.width() / 2 - position.x()) / scale) % 360
+        dec = self.dec + (self.height() / 2 - position.y()) / scale
+        limit = 8 / scale
+        candidates = []
+        for star_ra, star_dec, magnitude, _, hip in self.stars:
+            if abs(star_dec - dec) > limit or abs(ra_delta(star_ra, ra)) > limit:
+                continue
+            name = STAR_NAMES.get(hip) or self.names.get(hip) or (
+                f"HIP {hip}" if hip else f"恒星 · {coordinates(star_ra, star_dec)}")
+            candidates.append((magnitude, (name, star_ra, star_dec)))
+        if self.show_deep_objects:
+            candidates.extend((-2000, target) for _, target, _ in self.visible_deep_objects()
+                              if abs(target[2] - dec) <= limit and abs(ra_delta(target[1], ra)) <= limit)
+        nearby = []
+        for magnitude, target in candidates:
+            point = self.project(*target[1:])
+            distance = (point.x() - position.x()) ** 2 + (point.y() - position.y()) ** 2
+            if distance <= 64:
+                nearby.append((distance, magnitude, target))
+        if nearby:
+            self.target_picked.emit(min(nearby)[2])
+
     def paintEvent(self, _event):
         key = (self.size(), self.devicePixelRatioF(), self.ra, self.dec, self.field,
-               self.show_grid, self.show_lines, self.target)
+               self.show_grid, self.show_lines, self.show_deep_objects, self.show_deep_labels, self.target)
         if key != self.render_key:
             ratio = self.devicePixelRatioF()
-            self.rendered = QPixmap(self.size() * ratio)
-            self.rendered.setDevicePixelRatio(ratio)
-            source = QPainter(self.rendered)
-            self.paint_sky(source)
-            source.end()
+            rendered = QPixmap(self.size() * ratio)
+            rendered.setDevicePixelRatio(ratio)
+            source = QPainter(rendered)
+            try:
+                self.paint_sky(source)
+            finally:
+                source.end()
+            self.rendered = rendered
             self.render_key = key
         painter = QPainter(self)
-        painter.drawPixmap(self.rect(), self.rendered)
+        try:
+            painter.drawPixmap(self.rect(), self.rendered)
+        finally:
+            painter.end()
 
     def paint_sky(self, painter):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -148,8 +230,7 @@ class SkyAtlas(QWidget):
         scale = width / self.field
         center_x, center_y = width / 2, height / 2
 
-        def project(ra, dec):
-            return QPointF(center_x - ra_delta(ra, self.ra) * scale, center_y - (dec - self.dec) * scale)
+        project = self.project
 
         background = QRadialGradient(center_x, center_y, width * 0.75)
         background.setColorAt(0, QColor("#151b39"))
@@ -191,7 +272,7 @@ class SkyAtlas(QWidget):
                         if abs(a.x() - b.x()) < 180 * scale:
                             painter.drawLine(a, b)
                 point = project(ra, dec)
-                if self.rect().contains(point.toPoint()):
+                if self.rect().contains(point.toPoint()) and (name, ra, dec) != self.target:
                     painter.setPen(QColor("#a7b8eb"))
                     painter.drawText(point + QPointF(8, -8), name)
 
@@ -216,16 +297,30 @@ class SkyAtlas(QWidget):
             painter.setBrush(shade)
             painter.drawEllipse(point, radius, radius)
             name = STAR_NAMES.get(hip) or self.names.get(hip)
-            if name and magnitude < 1150:
+            if name and magnitude < 1150 and (name, ra, dec) != self.target:
                 painter.setPen(neutral)
                 painter.drawText(point + QPointF(7, 12), name)
                 painter.setPen(Qt.PenStyle.NoPen)
 
         painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(QColor("#c79ce1"), 1))
+        if self.show_deep_objects:
+            label_cells = set()
+            for designation, target, common in self.visible_deep_objects():
+                if target == self.target:
+                    continue
+                point = project(*target[1:])
+                if not self.rect().contains(point.toPoint()):
+                    continue
+                painter.drawRect(QRectF(point.x() - 3, point.y() - 3, 6, 6))
+                cell = (int(point.x() / 68), int(point.y() / 18))
+                if self.show_deep_labels and cell not in label_cells and (self.field < 24 or (common and self.field < 74)):
+                    label_cells.add(cell)
+                    painter.drawText(point + QPointF(6, -5), designation)
         if self.target:
             name, ra, dec = self.target
             point = project(ra, dec)
-            painter.setPen(QPen(QColor("#c8b7ff"), 1.3))
+            painter.setPen(QPen(QColor("#8ecbfa"), 1.3))
             painter.drawEllipse(point, 10, 10)
             painter.drawText(point + QPointF(13, -9), name)
         else:
@@ -237,4 +332,4 @@ class SkyAtlas(QWidget):
         painter.setPen(QColor("#a4b3d8"))
         painter.drawText(QRect(0, height - 29, width - 11, 24),
                          Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
-                         "Stellarium v25.4  ·  ICRS / J2016")
+                         "Stellarium · OpenNGC · ICRS")
