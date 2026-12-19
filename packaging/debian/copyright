@@ -1,0 +1,28 @@
+AstroWeave third-party data and illustrations
+
+The built-in sky chart uses a subset of the Stellarium v25.4 star catalogue
+and Modern sky culture. The original star positions are based on the ESA
+Hipparcos and Gaia missions. AstroWeave extracts the positions, magnitudes,
+colours and HIP identifiers for stars down to magnitude 6.7, plus stars
+referenced by the constellation figure and name lists. The chart uses static
+ICRS positions at catalogue epoch J2016.0.
+
+Stellarium developers and contributors
+https://github.com/Stellarium/stellarium/tree/v25.4/stars/hip_gaia3
+https://github.com/Stellarium/stellarium/blob/v25.4/CREDITS.md
+Stellarium's redistribution terms are included in Stellarium-COPYING.txt.
+
+Modern sky culture constellation figures, names and translations by the
+Stellarium team and translators
+https://github.com/Stellarium/stellarium/tree/v25.4/skycultures/modern
+https://github.com/Stellarium/stellarium/blob/v25.4/po/stellarium-skycultures/zh_CN.po
+The extracted names and figure data are under CC BY-SA 4.0, included
+in BY-SA-4.0.txt. AstroWeave adds selected Chinese star names.
+
+The deep-sky catalogues in astroweave/assets/deep_sky.json and ngc.json.gz are derived
+from OpenNGC by Mattia Verga and contributors. AstroWeave extracts NGC entries
+with coordinates from OpenNGC v20260501, plus 127 selected Messier and other
+deep-sky objects. It converts coordinates to degrees and adds search aliases
+and Chinese common names for selected objects. This derived catalogue
+is licensed under CC BY-SA 4.0, included in BY-SA-4.0.txt.
+https://github.com/mattiaverga/OpenNGC

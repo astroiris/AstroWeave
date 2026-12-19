@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=AstroWeave
+GenericName=Astronomical Equipment Control
+GenericName[zh_CN]=天文设备控制
+Comment=Configure astronomical equipment presets and browse the sky atlas
+Comment[zh_CN]=配置天文设备参数预设并浏览离线星图
+Exec=astroweave
+Icon=astroweave
+Terminal=false
+Categories=Education;Astronomy;
+StartupNotify=true

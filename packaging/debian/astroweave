@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+launcher=$(realpath "$0")
+if [ "${0##*/}" = astrow ]; then
+    set -- --terminal "$@"
+fi
+exec /usr/bin/python3 -B -I -c 'import sys; sys.path.insert(0, sys.argv.pop(1)); from astroweave.__main__ import main; raise SystemExit(main())' \
+    "$(dirname "$launcher")/../lib/astroweave" "$@"

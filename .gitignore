@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.env
+.env.*
+/dist/
+/build/
+/reference/
+/archive/releases/
+/archive/testing/*/*
+!/archive/testing/*/*.md
+*.fits
+*.ser

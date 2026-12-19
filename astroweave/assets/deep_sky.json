@@ -1,0 +1,1472 @@
+{
+  "IC 405": {
+    "name": "IC 405 · 燃烧之星星云",
+    "ra": 79.1228333,
+    "dec": 34.3561667,
+    "aliases": [
+      "IC 405",
+      "IC0405",
+      "燃烧之星星云",
+      "Flaming Star Nebula"
+    ],
+    "common": true
+  },
+  "IC 1318": {
+    "name": "IC 1318 · 蝴蝶星云",
+    "ra": 305.5570417,
+    "dec": 40.2566944,
+    "aliases": [
+      "IC 1318",
+      "IC1318",
+      "蝴蝶星云",
+      "gam Cyg"
+    ],
+    "common": true
+  },
+  "IC 1396": {
+    "name": "IC 1396 · 象鼻星云区",
+    "ra": 324.7400833,
+    "dec": 57.4890556,
+    "aliases": [
+      "IC 1396",
+      "IC1396",
+      "象鼻星云区"
+    ],
+    "common": true
+  },
+  "IC 1805": {
+    "name": "IC 1805 · 心脏星云",
+    "ra": 38.1729583,
+    "dec": 61.4568889,
+    "aliases": [
+      "IC 1805",
+      "IC1805",
+      "心脏星云"
+    ],
+    "common": true
+  },
+  "IC 1848": {
+    "name": "IC 1848 · 灵魂星云",
+    "ra": 42.794125,
+    "dec": 60.4024722,
+    "aliases": [
+      "IC 1848",
+      "IC1848",
+      "灵魂星云"
+    ],
+    "common": true
+  },
+  "M 24": {
+    "name": "M 24",
+    "ra": 274.2338333,
+    "dec": -18.5145556,
+    "aliases": [
+      "M 24",
+      "IC 4715",
+      "IC4715",
+      "Small Sgr Star Cloud"
+    ],
+    "common": false
+  },
+  "M 25": {
+    "name": "M 25",
+    "ra": 277.944875,
+    "dec": -19.1149444,
+    "aliases": [
+      "M 25",
+      "IC 4725",
+      "IC4725"
+    ],
+    "common": false
+  },
+  "IC 5070": {
+    "name": "IC 5070 · 鹈鹕星云",
+    "ra": 312.753,
+    "dec": 44.4015,
+    "aliases": [
+      "IC 5070",
+      "IC5070",
+      "鹈鹕星云",
+      "Pelican Nebula"
+    ],
+    "common": true
+  },
+  "IC 5146": {
+    "name": "IC 5146 · 茧状星云",
+    "ra": 328.3698333,
+    "dec": 47.2669167,
+    "aliases": [
+      "IC 5146",
+      "IC5146",
+      "茧状星云",
+      "Cocoon Nebula"
+    ],
+    "common": true
+  },
+  "M 110": {
+    "name": "M 110",
+    "ra": 10.092,
+    "dec": 41.6853056,
+    "aliases": [
+      "M 110",
+      "NGC 205",
+      "NGC0205"
+    ],
+    "common": false
+  },
+  "M 32": {
+    "name": "M 32",
+    "ra": 10.6742917,
+    "dec": 40.8652778,
+    "aliases": [
+      "M 32",
+      "NGC 221",
+      "NGC0221"
+    ],
+    "common": false
+  },
+  "M 31": {
+    "name": "M 31 · 仙女座星系",
+    "ra": 10.6847917,
+    "dec": 41.2690556,
+    "aliases": [
+      "M 31",
+      "NGC 224",
+      "NGC0224",
+      "仙女座星系",
+      "Andromeda Galaxy"
+    ],
+    "common": true
+  },
+  "NGC 281": {
+    "name": "NGC 281 · 吃豆人星云",
+    "ra": 13.2472917,
+    "dec": 56.6218889,
+    "aliases": [
+      "NGC 281",
+      "NGC0281",
+      "吃豆人星云"
+    ],
+    "common": true
+  },
+  "M 103": {
+    "name": "M 103",
+    "ra": 23.340875,
+    "dec": 60.658,
+    "aliases": [
+      "M 103",
+      "NGC 581",
+      "NGC0581"
+    ],
+    "common": false
+  },
+  "M 33": {
+    "name": "M 33 · 三角座星系",
+    "ra": 23.4620417,
+    "dec": 30.6602222,
+    "aliases": [
+      "M 33",
+      "NGC 598",
+      "NGC0598",
+      "三角座星系",
+      "Triangulum Galaxy",
+      "Triangulum Pinwheel"
+    ],
+    "common": true
+  },
+  "M 74": {
+    "name": "M 74",
+    "ra": 24.1739583,
+    "dec": 15.7836667,
+    "aliases": [
+      "M 74",
+      "NGC 628",
+      "NGC0628"
+    ],
+    "common": false
+  },
+  "M 76": {
+    "name": "M 76",
+    "ra": 25.5820417,
+    "dec": 51.5754722,
+    "aliases": [
+      "M 76",
+      "NGC 650",
+      "NGC0650",
+      "Barbell Nebula",
+      "Cork Nebula",
+      "Little Dumbbell Nebula"
+    ],
+    "common": false
+  },
+  "M 34": {
+    "name": "M 34",
+    "ra": 40.5308333,
+    "dec": 42.7461389,
+    "aliases": [
+      "M 34",
+      "NGC 1039",
+      "NGC1039"
+    ],
+    "common": false
+  },
+  "M 77": {
+    "name": "M 77",
+    "ra": 40.669625,
+    "dec": -0.0132778,
+    "aliases": [
+      "M 77",
+      "NGC 1068",
+      "NGC1068"
+    ],
+    "common": false
+  },
+  "NGC 1499": {
+    "name": "NGC 1499 · 加利福尼亚星云",
+    "ra": 60.8100833,
+    "dec": 36.3674722,
+    "aliases": [
+      "NGC 1499",
+      "NGC1499",
+      "加利福尼亚星云",
+      "California Nebula"
+    ],
+    "common": true
+  },
+  "M 79": {
+    "name": "M 79",
+    "ra": 81.044125,
+    "dec": -24.5242222,
+    "aliases": [
+      "M 79",
+      "NGC 1904",
+      "NGC1904"
+    ],
+    "common": false
+  },
+  "M 38": {
+    "name": "M 38",
+    "ra": 82.1770417,
+    "dec": 35.8549167,
+    "aliases": [
+      "M 38",
+      "NGC 1912",
+      "NGC1912"
+    ],
+    "common": false
+  },
+  "M 1": {
+    "name": "M 1 · 蟹状星云",
+    "ra": 83.6332083,
+    "dec": 22.0144722,
+    "aliases": [
+      "M 1",
+      "NGC 1952",
+      "NGC1952",
+      "蟹状星云",
+      "Crab Nebula"
+    ],
+    "common": true
+  },
+  "M 36": {
+    "name": "M 36",
+    "ra": 84.0739167,
+    "dec": 34.14075,
+    "aliases": [
+      "M 36",
+      "NGC 1960",
+      "NGC1960"
+    ],
+    "common": false
+  },
+  "M 42": {
+    "name": "M 42 · 猎户座大星云",
+    "ra": 83.8186667,
+    "dec": -5.3896667,
+    "aliases": [
+      "M 42",
+      "NGC 1976",
+      "NGC1976",
+      "猎户座大星云",
+      "Great Orion Nebula",
+      "Orion Nebula"
+    ],
+    "common": true
+  },
+  "M 43": {
+    "name": "M 43",
+    "ra": 83.88075,
+    "dec": -5.2674722,
+    "aliases": [
+      "M 43",
+      "NGC 1982",
+      "NGC1982",
+      "Mairan's Nebula"
+    ],
+    "common": false
+  },
+  "NGC 2024": {
+    "name": "NGC 2024 · 火焰星云",
+    "ra": 85.427375,
+    "dec": -1.8562778,
+    "aliases": [
+      "NGC 2024",
+      "NGC2024",
+      "火焰星云",
+      "Flame Nebula"
+    ],
+    "common": true
+  },
+  "M 78": {
+    "name": "M 78",
+    "ra": 86.6909167,
+    "dec": 0.0793056,
+    "aliases": [
+      "M 78",
+      "NGC 2068",
+      "NGC2068"
+    ],
+    "common": false
+  },
+  "M 37": {
+    "name": "M 37",
+    "ra": 88.0764583,
+    "dec": 32.553,
+    "aliases": [
+      "M 37",
+      "NGC 2099",
+      "NGC2099"
+    ],
+    "common": false
+  },
+  "M 35": {
+    "name": "M 35",
+    "ra": 92.2710833,
+    "dec": 24.3386389,
+    "aliases": [
+      "M 35",
+      "NGC 2168",
+      "NGC2168"
+    ],
+    "common": false
+  },
+  "NGC 2237": {
+    "name": "NGC 2237 · 玫瑰星云",
+    "ra": 97.7275417,
+    "dec": 5.0491667,
+    "aliases": [
+      "NGC 2237",
+      "NGC2237",
+      "玫瑰星云",
+      "Rosette A"
+    ],
+    "common": true
+  },
+  "M 41": {
+    "name": "M 41",
+    "ra": 101.49975,
+    "dec": -20.7542222,
+    "aliases": [
+      "M 41",
+      "NGC 2287",
+      "NGC2287"
+    ],
+    "common": false
+  },
+  "M 50": {
+    "name": "M 50",
+    "ra": 105.668625,
+    "dec": -8.3640278,
+    "aliases": [
+      "M 50",
+      "NGC 2323",
+      "NGC2323"
+    ],
+    "common": false
+  },
+  "M 47": {
+    "name": "M 47",
+    "ra": 114.1459167,
+    "dec": -14.4826111,
+    "aliases": [
+      "M 47",
+      "NGC 2422",
+      "NGC2422"
+    ],
+    "common": false
+  },
+  "M 46": {
+    "name": "M 46",
+    "ra": 115.4450833,
+    "dec": -14.81,
+    "aliases": [
+      "M 46",
+      "NGC 2437",
+      "NGC2437"
+    ],
+    "common": false
+  },
+  "M 93": {
+    "name": "M 93",
+    "ra": 116.1217917,
+    "dec": -23.8530833,
+    "aliases": [
+      "M 93",
+      "NGC 2447",
+      "NGC2447"
+    ],
+    "common": false
+  },
+  "M 48": {
+    "name": "M 48",
+    "ra": 123.4299167,
+    "dec": -5.7504444,
+    "aliases": [
+      "M 48",
+      "NGC 2548",
+      "NGC2548"
+    ],
+    "common": false
+  },
+  "M 44": {
+    "name": "M 44",
+    "ra": 130.0925,
+    "dec": 19.6720556,
+    "aliases": [
+      "M 44",
+      "NGC 2632",
+      "NGC2632",
+      "Beehive",
+      "Praesepe Cluster"
+    ],
+    "common": false
+  },
+  "M 67": {
+    "name": "M 67",
+    "ra": 132.833875,
+    "dec": 11.8119444,
+    "aliases": [
+      "M 67",
+      "NGC 2682",
+      "NGC2682"
+    ],
+    "common": false
+  },
+  "M 81": {
+    "name": "M 81 · 波德星系",
+    "ra": 148.8882083,
+    "dec": 69.0653056,
+    "aliases": [
+      "M 81",
+      "NGC 3031",
+      "NGC3031",
+      "波德星系",
+      "Bode's Galaxy"
+    ],
+    "common": true
+  },
+  "M 82": {
+    "name": "M 82 · 雪茄星系",
+    "ra": 148.9697083,
+    "dec": 69.6793889,
+    "aliases": [
+      "M 82",
+      "NGC 3034",
+      "NGC3034",
+      "雪茄星系",
+      "Cigar Galaxy"
+    ],
+    "common": true
+  },
+  "M 95": {
+    "name": "M 95",
+    "ra": 160.9904167,
+    "dec": 11.7038056,
+    "aliases": [
+      "M 95",
+      "NGC 3351",
+      "NGC3351"
+    ],
+    "common": false
+  },
+  "M 96": {
+    "name": "M 96",
+    "ra": 161.6905833,
+    "dec": 11.8199444,
+    "aliases": [
+      "M 96",
+      "NGC 3368",
+      "NGC3368"
+    ],
+    "common": false
+  },
+  "NGC 3372": {
+    "name": "NGC 3372 · 船底座星云",
+    "ra": 161.2855417,
+    "dec": -59.8666944,
+    "aliases": [
+      "NGC 3372",
+      "NGC3372",
+      "船底座星云",
+      "Carina Nebula",
+      "eta Car Nebula"
+    ],
+    "common": true
+  },
+  "M 105": {
+    "name": "M 105",
+    "ra": 161.956625,
+    "dec": 12.5816111,
+    "aliases": [
+      "M 105",
+      "NGC 3379",
+      "NGC3379"
+    ],
+    "common": false
+  },
+  "M 108": {
+    "name": "M 108",
+    "ra": 167.8790417,
+    "dec": 55.6741111,
+    "aliases": [
+      "M 108",
+      "NGC 3556",
+      "NGC3556"
+    ],
+    "common": false
+  },
+  "M 97": {
+    "name": "M 97",
+    "ra": 168.6987917,
+    "dec": 55.0190278,
+    "aliases": [
+      "M 97",
+      "NGC 3587",
+      "NGC3587",
+      "Owl Nebula"
+    ],
+    "common": false
+  },
+  "M 65": {
+    "name": "M 65",
+    "ra": 169.733,
+    "dec": 13.0923611,
+    "aliases": [
+      "M 65",
+      "NGC 3623",
+      "NGC3623"
+    ],
+    "common": false
+  },
+  "M 66": {
+    "name": "M 66",
+    "ra": 170.0623333,
+    "dec": 12.9915278,
+    "aliases": [
+      "M 66",
+      "NGC 3627",
+      "NGC3627"
+    ],
+    "common": false
+  },
+  "M 109": {
+    "name": "M 109",
+    "ra": 179.3999167,
+    "dec": 53.3745278,
+    "aliases": [
+      "M 109",
+      "NGC 3992",
+      "NGC3992"
+    ],
+    "common": false
+  },
+  "M 98": {
+    "name": "M 98",
+    "ra": 183.4512083,
+    "dec": 14.9003333,
+    "aliases": [
+      "M 98",
+      "NGC 4192",
+      "NGC4192"
+    ],
+    "common": false
+  },
+  "M 99": {
+    "name": "M 99",
+    "ra": 184.7066667,
+    "dec": 14.4165,
+    "aliases": [
+      "M 99",
+      "NGC 4254",
+      "NGC4254",
+      "Coma Pinwheel",
+      "Virgo Cluster Pinwheel"
+    ],
+    "common": false
+  },
+  "M 106": {
+    "name": "M 106",
+    "ra": 184.7395833,
+    "dec": 47.3039722,
+    "aliases": [
+      "M 106",
+      "NGC 4258",
+      "NGC4258"
+    ],
+    "common": false
+  },
+  "M 61": {
+    "name": "M 61",
+    "ra": 185.47875,
+    "dec": 4.4736389,
+    "aliases": [
+      "M 61",
+      "NGC 4303",
+      "NGC4303"
+    ],
+    "common": false
+  },
+  "M 100": {
+    "name": "M 100",
+    "ra": 185.7284583,
+    "dec": 15.8218056,
+    "aliases": [
+      "M 100",
+      "NGC 4321",
+      "NGC4321"
+    ],
+    "common": false
+  },
+  "M 84": {
+    "name": "M 84",
+    "ra": 186.2655833,
+    "dec": 12.8869722,
+    "aliases": [
+      "M 84",
+      "NGC 4374",
+      "NGC4374"
+    ],
+    "common": false
+  },
+  "M 85": {
+    "name": "M 85",
+    "ra": 186.3504583,
+    "dec": 18.1915,
+    "aliases": [
+      "M 85",
+      "NGC 4382",
+      "NGC4382"
+    ],
+    "common": false
+  },
+  "M 86": {
+    "name": "M 86",
+    "ra": 186.5489167,
+    "dec": 12.9462222,
+    "aliases": [
+      "M 86",
+      "NGC 4406",
+      "NGC4406"
+    ],
+    "common": false
+  },
+  "M 49": {
+    "name": "M 49",
+    "ra": 187.4448333,
+    "dec": 8.0004722,
+    "aliases": [
+      "M 49",
+      "NGC 4472",
+      "NGC4472"
+    ],
+    "common": false
+  },
+  "M 87": {
+    "name": "M 87",
+    "ra": 187.7059167,
+    "dec": 12.3911111,
+    "aliases": [
+      "M 87",
+      "NGC 4486",
+      "NGC4486",
+      "Virgo Galaxy"
+    ],
+    "common": false
+  },
+  "M 88": {
+    "name": "M 88",
+    "ra": 187.9965,
+    "dec": 14.4203889,
+    "aliases": [
+      "M 88",
+      "NGC 4501",
+      "NGC4501"
+    ],
+    "common": false
+  },
+  "M 91": {
+    "name": "M 91",
+    "ra": 188.8602083,
+    "dec": 14.4963333,
+    "aliases": [
+      "M 91",
+      "NGC 4548",
+      "NGC4548"
+    ],
+    "common": false
+  },
+  "M 89": {
+    "name": "M 89",
+    "ra": 188.915875,
+    "dec": 12.5563333,
+    "aliases": [
+      "M 89",
+      "NGC 4552",
+      "NGC4552"
+    ],
+    "common": false
+  },
+  "M 90": {
+    "name": "M 90",
+    "ra": 189.2074583,
+    "dec": 13.1629444,
+    "aliases": [
+      "M 90",
+      "NGC 4569",
+      "NGC4569"
+    ],
+    "common": false
+  },
+  "M 58": {
+    "name": "M 58",
+    "ra": 189.4313333,
+    "dec": 11.8181944,
+    "aliases": [
+      "M 58",
+      "NGC 4579",
+      "NGC4579"
+    ],
+    "common": false
+  },
+  "M 68": {
+    "name": "M 68",
+    "ra": 189.8667083,
+    "dec": -26.7430278,
+    "aliases": [
+      "M 68",
+      "NGC 4590",
+      "NGC4590"
+    ],
+    "common": false
+  },
+  "M 104": {
+    "name": "M 104 · 草帽星系",
+    "ra": 189.997625,
+    "dec": -11.6230556,
+    "aliases": [
+      "M 104",
+      "NGC 4594",
+      "NGC4594",
+      "草帽星系",
+      "Sombrero Galaxy"
+    ],
+    "common": true
+  },
+  "M 59": {
+    "name": "M 59",
+    "ra": 190.5093333,
+    "dec": 11.6470278,
+    "aliases": [
+      "M 59",
+      "NGC 4621",
+      "NGC4621"
+    ],
+    "common": false
+  },
+  "M 60": {
+    "name": "M 60",
+    "ra": 190.9165833,
+    "dec": 11.5526944,
+    "aliases": [
+      "M 60",
+      "NGC 4649",
+      "NGC4649"
+    ],
+    "common": false
+  },
+  "M 94": {
+    "name": "M 94",
+    "ra": 192.7210833,
+    "dec": 41.1204444,
+    "aliases": [
+      "M 94",
+      "NGC 4736",
+      "NGC4736"
+    ],
+    "common": false
+  },
+  "M 64": {
+    "name": "M 64",
+    "ra": 194.1818333,
+    "dec": 21.6829722,
+    "aliases": [
+      "M 64",
+      "NGC 4826",
+      "NGC4826",
+      "Black Eye Galaxy",
+      "Evil Eye Galaxy"
+    ],
+    "common": false
+  },
+  "M 53": {
+    "name": "M 53",
+    "ra": 198.230125,
+    "dec": 18.1691111,
+    "aliases": [
+      "M 53",
+      "NGC 5024",
+      "NGC5024"
+    ],
+    "common": false
+  },
+  "M 63": {
+    "name": "M 63",
+    "ra": 198.9555417,
+    "dec": 42.0292778,
+    "aliases": [
+      "M 63",
+      "NGC 5055",
+      "NGC5055",
+      "Sunflower Galaxy"
+    ],
+    "common": false
+  },
+  "M 51": {
+    "name": "M 51 · 涡状星系",
+    "ra": 202.469625,
+    "dec": 47.1951667,
+    "aliases": [
+      "M 51",
+      "NGC 5194",
+      "NGC5194",
+      "涡状星系",
+      "Whirlpool Galaxy"
+    ],
+    "common": true
+  },
+  "M 83": {
+    "name": "M 83",
+    "ra": 204.2539583,
+    "dec": -29.8654167,
+    "aliases": [
+      "M 83",
+      "NGC 5236",
+      "NGC5236",
+      "Southern Pinwheel Galaxy"
+    ],
+    "common": false
+  },
+  "M 3": {
+    "name": "M 3",
+    "ra": 205.5467917,
+    "dec": 28.3754444,
+    "aliases": [
+      "M 3",
+      "NGC 5272",
+      "NGC5272"
+    ],
+    "common": false
+  },
+  "M 101": {
+    "name": "M 101 · 风车星系",
+    "ra": 210.80225,
+    "dec": 54.3489444,
+    "aliases": [
+      "M 101",
+      "NGC 5457",
+      "NGC5457",
+      "风车星系"
+    ],
+    "common": true
+  },
+  "M 5": {
+    "name": "M 5",
+    "ra": 229.640625,
+    "dec": 2.0826944,
+    "aliases": [
+      "M 5",
+      "NGC 5904",
+      "NGC5904"
+    ],
+    "common": false
+  },
+  "M 80": {
+    "name": "M 80",
+    "ra": 244.2604583,
+    "dec": -22.9751111,
+    "aliases": [
+      "M 80",
+      "NGC 6093",
+      "NGC6093"
+    ],
+    "common": false
+  },
+  "M 4": {
+    "name": "M 4",
+    "ra": 245.8975,
+    "dec": -26.5255278,
+    "aliases": [
+      "M 4",
+      "NGC 6121",
+      "NGC6121"
+    ],
+    "common": false
+  },
+  "M 107": {
+    "name": "M 107",
+    "ra": 248.133,
+    "dec": -13.0536389,
+    "aliases": [
+      "M 107",
+      "NGC 6171",
+      "NGC6171"
+    ],
+    "common": false
+  },
+  "M 13": {
+    "name": "M 13",
+    "ra": 250.4234583,
+    "dec": 36.4613056,
+    "aliases": [
+      "M 13",
+      "NGC 6205",
+      "NGC6205",
+      "Hercules Globular Cluster"
+    ],
+    "common": false
+  },
+  "M 12": {
+    "name": "M 12",
+    "ra": 251.8105,
+    "dec": -1.9478333,
+    "aliases": [
+      "M 12",
+      "NGC 6218",
+      "NGC6218"
+    ],
+    "common": false
+  },
+  "M 10": {
+    "name": "M 10",
+    "ra": 254.2874583,
+    "dec": -4.0993333,
+    "aliases": [
+      "M 10",
+      "NGC 6254",
+      "NGC6254"
+    ],
+    "common": false
+  },
+  "M 62": {
+    "name": "M 62",
+    "ra": 255.3025,
+    "dec": -30.1123611,
+    "aliases": [
+      "M 62",
+      "NGC 6266",
+      "NGC6266"
+    ],
+    "common": false
+  },
+  "M 19": {
+    "name": "M 19",
+    "ra": 255.657,
+    "dec": -26.2679444,
+    "aliases": [
+      "M 19",
+      "NGC 6273",
+      "NGC6273"
+    ],
+    "common": false
+  },
+  "M 9": {
+    "name": "M 9",
+    "ra": 259.7990833,
+    "dec": -18.51625,
+    "aliases": [
+      "M 9",
+      "NGC 6333",
+      "NGC6333"
+    ],
+    "common": false
+  },
+  "M 92": {
+    "name": "M 92",
+    "ra": 259.2802917,
+    "dec": 43.1365278,
+    "aliases": [
+      "M 92",
+      "NGC 6341",
+      "NGC6341"
+    ],
+    "common": false
+  },
+  "M 14": {
+    "name": "M 14",
+    "ra": 264.4006667,
+    "dec": -3.2459167,
+    "aliases": [
+      "M 14",
+      "NGC 6402",
+      "NGC6402"
+    ],
+    "common": false
+  },
+  "M 6": {
+    "name": "M 6",
+    "ra": 265.0864583,
+    "dec": -32.2541667,
+    "aliases": [
+      "M 6",
+      "NGC 6405",
+      "NGC6405",
+      "Butterfly Cluster"
+    ],
+    "common": false
+  },
+  "M 7": {
+    "name": "M 7",
+    "ra": 268.46325,
+    "dec": -34.7928333,
+    "aliases": [
+      "M 7",
+      "NGC 6475",
+      "NGC6475",
+      "Ptolemy's Cluster"
+    ],
+    "common": false
+  },
+  "M 23": {
+    "name": "M 23",
+    "ra": 269.269875,
+    "dec": -18.9853333,
+    "aliases": [
+      "M 23",
+      "NGC 6494",
+      "NGC6494"
+    ],
+    "common": false
+  },
+  "M 20": {
+    "name": "M 20 · 三裂星云",
+    "ra": 270.6754583,
+    "dec": -22.9718889,
+    "aliases": [
+      "M 20",
+      "NGC 6514",
+      "NGC6514",
+      "三裂星云",
+      "Trifid Nebula"
+    ],
+    "common": true
+  },
+  "M 8": {
+    "name": "M 8 · 礁湖星云",
+    "ra": 270.9219583,
+    "dec": -24.3801667,
+    "aliases": [
+      "M 8",
+      "NGC 6523",
+      "NGC6523",
+      "礁湖星云",
+      "Lagoon Nebula"
+    ],
+    "common": true
+  },
+  "M 21": {
+    "name": "M 21",
+    "ra": 271.0560417,
+    "dec": -22.4900556,
+    "aliases": [
+      "M 21",
+      "NGC 6531",
+      "NGC6531"
+    ],
+    "common": false
+  },
+  "M 16": {
+    "name": "M 16 · 鹰状星云",
+    "ra": 274.7007083,
+    "dec": -13.8072222,
+    "aliases": [
+      "M 16",
+      "NGC 6611",
+      "NGC6611",
+      "鹰状星云",
+      "Eagle Nebula"
+    ],
+    "common": true
+  },
+  "M 18": {
+    "name": "M 18",
+    "ra": 274.9937083,
+    "dec": -17.1019722,
+    "aliases": [
+      "M 18",
+      "NGC 6613",
+      "NGC6613"
+    ],
+    "common": false
+  },
+  "M 17": {
+    "name": "M 17 · 欧米茄星云",
+    "ra": 275.1962917,
+    "dec": -16.1715278,
+    "aliases": [
+      "M 17",
+      "NGC 6618",
+      "NGC6618",
+      "欧米茄星云",
+      "Checkmark Nebula",
+      "Lobster Nebula",
+      "Swan Nebula",
+      "omega Nebula"
+    ],
+    "common": true
+  },
+  "M 28": {
+    "name": "M 28",
+    "ra": 276.1370417,
+    "dec": -24.8698333,
+    "aliases": [
+      "M 28",
+      "NGC 6626",
+      "NGC6626"
+    ],
+    "common": false
+  },
+  "M 69": {
+    "name": "M 69",
+    "ra": 277.8467917,
+    "dec": -32.3479722,
+    "aliases": [
+      "M 69",
+      "NGC 6637",
+      "NGC6637"
+    ],
+    "common": false
+  },
+  "M 22": {
+    "name": "M 22",
+    "ra": 279.1008333,
+    "dec": -23.9034167,
+    "aliases": [
+      "M 22",
+      "NGC 6656",
+      "NGC6656"
+    ],
+    "common": false
+  },
+  "M 70": {
+    "name": "M 70",
+    "ra": 280.8026667,
+    "dec": -32.2918889,
+    "aliases": [
+      "M 70",
+      "NGC 6681",
+      "NGC6681"
+    ],
+    "common": false
+  },
+  "M 26": {
+    "name": "M 26",
+    "ra": 281.32775,
+    "dec": -9.3836111,
+    "aliases": [
+      "M 26",
+      "NGC 6694",
+      "NGC6694"
+    ],
+    "common": false
+  },
+  "M 11": {
+    "name": "M 11",
+    "ra": 282.7749583,
+    "dec": -6.2700278,
+    "aliases": [
+      "M 11",
+      "NGC 6705",
+      "NGC6705",
+      "Amas de l'Ecu de Sobieski",
+      "Wild Duck Cluster"
+    ],
+    "common": false
+  },
+  "M 54": {
+    "name": "M 54",
+    "ra": 283.763625,
+    "dec": -30.4785,
+    "aliases": [
+      "M 54",
+      "NGC 6715",
+      "NGC6715"
+    ],
+    "common": false
+  },
+  "M 57": {
+    "name": "M 57 · 环状星云",
+    "ra": 283.395875,
+    "dec": 33.0285833,
+    "aliases": [
+      "M 57",
+      "NGC 6720",
+      "NGC6720",
+      "环状星云",
+      "Ring Nebula"
+    ],
+    "common": true
+  },
+  "M 56": {
+    "name": "M 56",
+    "ra": 289.1479583,
+    "dec": 30.1845,
+    "aliases": [
+      "M 56",
+      "NGC 6779",
+      "NGC6779"
+    ],
+    "common": false
+  },
+  "M 55": {
+    "name": "M 55",
+    "ra": 294.9975,
+    "dec": -30.9620833,
+    "aliases": [
+      "M 55",
+      "NGC 6809",
+      "NGC6809"
+    ],
+    "common": false
+  },
+  "M 71": {
+    "name": "M 71",
+    "ra": 298.442125,
+    "dec": 18.7783889,
+    "aliases": [
+      "M 71",
+      "NGC 6838",
+      "NGC6838"
+    ],
+    "common": false
+  },
+  "M 27": {
+    "name": "M 27 · 哑铃星云",
+    "ra": 299.9015833,
+    "dec": 22.7210278,
+    "aliases": [
+      "M 27",
+      "NGC 6853",
+      "NGC6853",
+      "哑铃星云",
+      "Dumbbell Nebula"
+    ],
+    "common": true
+  },
+  "M 75": {
+    "name": "M 75",
+    "ra": 301.5201667,
+    "dec": -21.9222222,
+    "aliases": [
+      "M 75",
+      "NGC 6864",
+      "NGC6864"
+    ],
+    "common": false
+  },
+  "M 29": {
+    "name": "M 29",
+    "ra": 305.9907083,
+    "dec": 38.5076667,
+    "aliases": [
+      "M 29",
+      "NGC 6913",
+      "NGC6913"
+    ],
+    "common": false
+  },
+  "NGC 6960": {
+    "name": "NGC 6960 · 西面纱星云",
+    "ra": 311.4924167,
+    "dec": 30.5951389,
+    "aliases": [
+      "NGC 6960",
+      "NGC6960",
+      "西面纱星云",
+      "Veil Nebula",
+      "Filamentary Nebula",
+      "Western Veil"
+    ],
+    "common": true
+  },
+  "M 72": {
+    "name": "M 72",
+    "ra": 313.3662917,
+    "dec": -12.5370556,
+    "aliases": [
+      "M 72",
+      "NGC 6981",
+      "NGC6981"
+    ],
+    "common": false
+  },
+  "NGC 6992": {
+    "name": "NGC 6992 · 东面纱星云",
+    "ra": 314.0794583,
+    "dec": 31.74275,
+    "aliases": [
+      "NGC 6992",
+      "NGC6992",
+      "东面纱星云",
+      "Eastern Veil",
+      "Network Nebula"
+    ],
+    "common": true
+  },
+  "M 73": {
+    "name": "M 73",
+    "ra": 314.7332083,
+    "dec": -12.6355,
+    "aliases": [
+      "M 73",
+      "NGC 6994",
+      "NGC6994"
+    ],
+    "common": false
+  },
+  "NGC 7000": {
+    "name": "NGC 7000 · 北美洲星云",
+    "ra": 314.8214167,
+    "dec": 44.5287778,
+    "aliases": [
+      "NGC 7000",
+      "NGC7000",
+      "北美洲星云",
+      "North America Nebula"
+    ],
+    "common": true
+  },
+  "M 15": {
+    "name": "M 15",
+    "ra": 322.49325,
+    "dec": 12.1668333,
+    "aliases": [
+      "M 15",
+      "NGC 7078",
+      "NGC7078"
+    ],
+    "common": false
+  },
+  "M 2": {
+    "name": "M 2",
+    "ra": 323.3625417,
+    "dec": -0.8233056,
+    "aliases": [
+      "M 2",
+      "NGC 7089",
+      "NGC7089"
+    ],
+    "common": false
+  },
+  "M 39": {
+    "name": "M 39",
+    "ra": 322.9513333,
+    "dec": 48.4381667,
+    "aliases": [
+      "M 39",
+      "NGC 7092",
+      "NGC7092"
+    ],
+    "common": false
+  },
+  "M 30": {
+    "name": "M 30",
+    "ra": 325.09175,
+    "dec": -23.1790833,
+    "aliases": [
+      "M 30",
+      "NGC 7099",
+      "NGC7099"
+    ],
+    "common": false
+  },
+  "NGC 7293": {
+    "name": "NGC 7293 · 螺旋星云",
+    "ra": 337.4107083,
+    "dec": -20.8373333,
+    "aliases": [
+      "NGC 7293",
+      "NGC7293",
+      "螺旋星云",
+      "Helix Nebula"
+    ],
+    "common": true
+  },
+  "NGC 7635": {
+    "name": "NGC 7635 · 泡泡星云",
+    "ra": 350.19,
+    "dec": 61.2123611,
+    "aliases": [
+      "NGC 7635",
+      "NGC7635",
+      "泡泡星云",
+      "Bubble Nebula"
+    ],
+    "common": true
+  },
+  "M 52": {
+    "name": "M 52",
+    "ra": 351.2016667,
+    "dec": 61.5931667,
+    "aliases": [
+      "M 52",
+      "NGC 7654",
+      "NGC7654"
+    ],
+    "common": false
+  },
+  "B 33": {
+    "name": "B 33 · 马头星云",
+    "ra": 85.2458333,
+    "dec": -2.4583333,
+    "aliases": [
+      "B 33",
+      "B033",
+      "马头星云",
+      "Horsehead Nebula"
+    ],
+    "common": true
+  },
+  "M 40": {
+    "name": "M 40",
+    "ra": 185.5670833,
+    "dec": 58.0844444,
+    "aliases": [
+      "M 40",
+      "M040"
+    ],
+    "common": false
+  },
+  "M 45": {
+    "name": "M 45 · 昴星团",
+    "ra": 56.8691667,
+    "dec": 24.1052778,
+    "aliases": [
+      "M 45",
+      "Mel 22",
+      "Mel022",
+      "昴星团",
+      "Pleiades"
+    ],
+    "common": true
+  }
+}
