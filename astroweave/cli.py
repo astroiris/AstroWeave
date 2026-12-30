@@ -49,6 +49,9 @@ QUICK_HELP = """AstroWeave 终端操作
   3. astrow capture --exposure 2 --output ./frames
 
   astrow goto M42                 转向目标
+  astrow plan                     查看本夜可拍目标
+  astrow plan M31 M42 --min-alt 30  自动编排预览，添加 --save 保存
+  astrow catalog                  查看可选星表
   astrow sequence template        查看计划文件示例
   astrow sequence check 计划.docx  检查计划步骤
   astrow sequence run 计划.docx --dry-run
@@ -88,7 +91,9 @@ class Parser(argparse.ArgumentParser):
 class RootParser(Parser):
     def format_help(self):
         if os.name == "nt":
-            indi_help = "  先运行 astrow server 主机地址 7624，连接运行 INDI 的设备主机。"
+            indi_help = ("  尼康 USB 直连（试用）可直接 scan，按机型连接如 astrow connect camera Nikon Z62。\n"
+                         "  找不到相机时运行 astrow doctor --camera 检查 Windows USB 连接。\n"
+                         "  网络设备先运行 astrow server 主机地址 7624，连接运行 INDI 的设备主机。")
         else:
             indi_help = ("  交互模式下 scan 可按需启动本机驱动。\n"
                          "  单条命令可复用已有服务，手动启动用 astrow indi，模拟设备用 astrow indi --simulator。")
@@ -121,6 +126,7 @@ def parser():
     actions = root.add_subparsers(dest="action", metavar="命令", parser_class=Parser)
     actions.add_parser("commands", help="显示全部终端命令")
     doctor = actions.add_parser("doctor", help="检查运行依赖、设备操作占用和服务连接")
+    doctor.add_argument("--camera", action="store_true", help="只检查 Windows USB 尼康相机通信，不拍照、不更改配置")
     doctor.add_argument("--json", action="store_true", help="输出可供脚本读取的 JSON")
     actions.add_parser("exit", aliases=["quit", "退出"], help="退出当前交互终端")
     status = actions.add_parser("status", help="显示已配置设备和服务器地址")
@@ -128,14 +134,15 @@ def parser():
     endpoint = actions.add_parser("server", help="设置 INDI 服务器")
     endpoint.add_argument("host")
     endpoint.add_argument("port", type=int, nargs="?", default=7624)
-    actions.add_parser("scan", help="扫描已运行的 INDI 服务器上的设备")
+    actions.add_parser("scan", help="查找 INDI 设备和 Windows 直连尼康相机")
     indi = actions.add_parser("indi", help="在前台运行本机 INDI 服务")
     indi.add_argument("--simulator", action="store_true", help="启动模拟设备")
-    indi.add_argument("--driver", action="append", help="驱动目录键，可重复，如 zwo、touptek、onstep")
+    indi.add_argument("--driver", action="append", help="驱动目录键，可重复，如 nikon、gphoto、zwo、touptek、onstep")
     site = actions.add_parser("site", help="设置观测地点，东经和北纬为正")
-    site.add_argument("latitude", type=float)
-    site.add_argument("longitude", type=float)
-    site.add_argument("--elevation", type=float, default=0)
+    site.add_argument("latitude", type=float, nargs="?")
+    site.add_argument("longitude", type=float, nargs="?")
+    site.add_argument("--elevation", type=float)
+    site.add_argument("--mount", action="store_true", help="只读赤道仪回报的经纬度和海拔")
     output = actions.add_parser("output", help="保存共用的图像输出设置")
     output.add_argument("directory")
     output.add_argument("--format", choices=("FITS", "TIFF"))
@@ -144,12 +151,20 @@ def parser():
         cmd = actions.add_parser(name, help=help_text)
         cmd.add_argument("role", choices=(*ROLES, "all"))
         if name == "connect":
-            cmd.add_argument("device", nargs="?", help="INDI 设备名，省略则使用已保存设备或唯一候选")
-    props = actions.add_parser("properties", help="读取所选设备的 INDI 驱动参数")
+            cmd.add_argument("device", nargs="*", help="设备名或相机型号，省略则使用已保存设备或唯一候选")
+            cmd.add_argument("--pixel-size", type=float, metavar="μm", help="为 INDI gPhoto 相机设置方形像元尺寸（μm）")
+    props = actions.add_parser("properties", help="读取所选设备的驱动参数")
     props.add_argument("role", choices=ROLES)
     props.add_argument("property", nargs="?", help="只显示一个 INDI 属性")
     find = actions.add_parser("target", help="按离线星表名称查找坐标")
     find.add_argument("name", nargs="+")
+    catalog = actions.add_parser("catalog", help="查看、下载或离线导入扩展星表")
+    catalog_modes = catalog.add_subparsers(dest="mode")
+    catalog_modes.add_parser("list", help="查看本机星表及存放目录")
+    catalog_modes.add_parser("download", help="下载一份星表").add_argument(
+        "pack", choices=("nebulae", "ic", "gaia"))
+    catalog_modes.add_parser("import", help="导入另一台电脑上的星表").add_argument(
+        "path", metavar="星表文件", help="从 AstroWeave 星表目录复制的 .data 文件")
     goto = actions.add_parser("goto", help="按目标名或坐标转向赤道仪")
     goto.add_argument("target", nargs="?", help="例如 M42 或 'NGC 7000'")
     goto.add_argument("--coords", nargs=2, metavar=("经度", "纬度"))
@@ -170,8 +185,8 @@ def parser():
     show = modes.add_parser("show", help="输出当前计划或指定文件的标准 JSON")
     show.add_argument("file", nargs="?", type=Path)
     modes.add_parser("template", help="输出可复制到 TXT 或 Word 的计划示例")
-    check = modes.add_parser("check", help="检查并预览 TXT、DOCX 或 JSON 计划")
-    check.add_argument("file", type=Path)
+    check = modes.add_parser("check", help="预览当前计划或指定的 TXT、DOCX、JSON 计划")
+    check.add_argument("file", nargs="?", type=Path)
     check.add_argument("--live", action="store_true", help="附加只读设备检查")
     check.add_argument("--json", action="store_true", help="输出可供脚本读取的 JSON")
     output_args(check)
@@ -187,11 +202,28 @@ def parser():
     report = modes.add_parser("report", help="从观测日志读取任务结果")
     report.add_argument("file", type=Path)
     report.add_argument("--json", action="store_true", help="输出可供脚本读取的 JSON")
-    plan = actions.add_parser("plan", help="按多个目标和可见窗口生成拍摄计划")
+    plan = actions.add_parser("plan", help="按位置和时间推荐目标，或自动编排拍摄队列",
+                              description="不填目标时列出本夜可拍目标。编号和坐标可混用，坐标选项可重复。"
+                                          "预览和保存均不会转向或拍摄。")
     capture_args(plan)
     plan.set_defaults(count=10)
-    plan.add_argument("targets", nargs="+", help="目标名列表，含空格的名称需要加引号")
+    plan.add_argument("targets", nargs="*", help="目标编号列表，含空格的名称需要加引号")
+    plan.add_argument("--targets-file", type=Path, help="TXT 或 DOCX 目标清单，每行一个编号或坐标")
+    plan.add_argument("--object-type", choices=("nebula", "dark", "cluster", "galaxy"),
+                      help="仅筛选可拍推荐，依次为星云、暗星云、星团、星系")
+    plan.add_argument("--min-size", type=float, metavar="ARCMIN", help="仅筛选推荐目标的最小角尺寸，单位为角分")
+    for key, axes, note in (
+            ("radec", ("RA", "DEC"), "ICRS 赤经和赤纬，十进制度"),
+            ("hms", ("RA", "DEC"), "ICRS 赤经小时和赤纬度，如 05:35:17 -05:23:28"),
+            ("galactic", ("L", "B"), "银经和银纬，度"),
+            ("altaz", ("ALT", "AZ"), "高度和方位，正北 0°、正东 90°，按当前地点和时刻锁定天区"),
+            ("ecliptic", ("LON", "LAT"), "黄经和黄纬，J2000 平黄道，度")):
+        plan.add_argument("--" + key, nargs=2, action="append", metavar=axes, help=note)
     plan.add_argument("--min-alt", type=float, default=30, help="最低高度角")
+    plan.add_argument("--twilight", type=int, choices=(-6, -12, -18), default=-12, help="太阳高度上限，默认 -12°")
+    plan.add_argument("--hours", type=int, choices=(6, 12, 24), default=0, help="改用滚动时长，默认只排当前或下一个夜晚")
+    plan.add_argument("--center", action=argparse.BooleanOptionalAction, default=None, help="GoTo 后拍照解算并居中")
+    plan.add_argument("--json", action="store_true", help="输出 UTC 秒、当前方向、窗口和可执行步骤")
     plan.add_argument("--guide", action="store_true")
     plan.add_argument("--adaptive", action="store_true", help="允许按导星反馈试调参数")
     plan.add_argument("--park", action="store_true", help="计划结束后停泊")
@@ -236,10 +268,12 @@ def parser():
 
 
 def settings_for(path):
-    from PyQt6.QtCore import QSettings
+    from . import portable_settings
+    from .configuration import Settings
 
-    settings = (QSettings(str(Path(path).expanduser().resolve()), QSettings.Format.IniFormat)
-                if path else QSettings("AstroWeave", "AstroWeave"))
+    path = path or portable_settings()
+    settings = (Settings(str(Path(path).expanduser().resolve()), Settings.Format.IniFormat)
+                if path else Settings("AstroWeave", "AstroWeave"))
     settings.sync()
     return settings
 
@@ -255,7 +289,7 @@ def update(settings, values):
 
 
 def bounded(value, low, high, name):
-    if not isfinite(value) or not low <= value <= high:
+    if not low <= value <= high:
         raise UsageError(f"{name}须在 {low:g} 至 {high:g} 范围内")
     return value
 
@@ -277,8 +311,9 @@ def capture_step(args, settings):
             if key not in CAMERA_CONTROLS:
                 value = settings.value(PREFIX + key, value, type=type(value))
         step[key] = value
-    if getattr(args, "adaptive", False) and not args.guided:
-        raise UsageError("使用 --adaptive 时需同时指定 --guided")
+    if getattr(args, "adaptive", False) and not (getattr(args, "guided", False) or getattr(args, "guide", False)):
+        flag = "--guide" if hasattr(args, "guide") else "--guided"
+        raise UsageError("使用 --adaptive 时需同时指定 " + flag)
     if getattr(args, "guided", False):
         step.update(guided=True, adaptive=args.adaptive)
     return validated([step])[0]
@@ -304,7 +339,7 @@ def goto_step(args, settings, rig):
         if args.hours and args.system not in EQUATORIAL:
             raise UsageError("只有赤道坐标系的赤经支持小时单位")
         coordinate = to_icrs(args.system, *args.coords, hours=args.hours)
-        ra, dec = coordinate.ra.deg, coordinate.dec.deg
+        ra, dec = float(coordinate.ra.deg), float(coordinate.dec.deg)
         name = f"RA {ra:.6f}° · Dec {dec:+.6f}°"
         center = settings.value("devices/mount/coordinate_center", True, type=bool)
     else:
@@ -325,6 +360,7 @@ def control_step(args):
 
 def read_sequence(settings, path):
     from .plan_files import read_document
+    from .sequence import parse_json_plan
 
     if path is not None:
         path = Path(path).expanduser()
@@ -333,13 +369,13 @@ def read_sequence(settings, path):
             raise UsageError("请选择 UTF-8 TXT、Word .docx 或 JSON 文件。旧版 .doc 请先另存为 .docx")
         if suffix != ".json":
             return parse_document_plan(read_document(path), settings)
-        source = path.read_text(encoding="utf-8-sig")
+        source = read_document(path)
     else:
         source = settings.value("sequence/steps", "[]", type=str)
     try:
-        return validated(json.loads(source))
-    except json.JSONDecodeError as error:
-        raise UsageError(f"计划 JSON 无法读取 · 第 {error.lineno} 行 · {error.msg}") from error
+        return parse_json_plan(source)
+    except ValueError as error:
+        raise UsageError(str(error)) from error
 
 
 def parse_document_plan(document, settings):
@@ -363,7 +399,7 @@ def parse_document_plan(document, settings):
                 words = ["capture", "--exposure", words[1], "--count", words[2], *words[3:]]
             else:
                 words[0] = aliases.get(words[0], words[0])
-            if words[0] not in allowed or any(arg in ("-h", "--help", "--version") for arg in words):
+            if words[0] not in allowed or any(arg in ("-h", "--h", "--he", "--hel", "--help", "--version") for arg in words):
                 raise UsageError(f"计划不支持此命令 · {words[0]}")
             args = commands.parse_args(words)
             if args.action == "goto":
@@ -380,7 +416,7 @@ def parse_document_plan(document, settings):
             steps.append(step)
             if len(steps) > MAX_STEPS:
                 raise UsageError(f"单份文档最多 {MAX_STEPS} 个步骤")
-        except ValueError as error:
+        except (ValueError, SystemExit) as error:
             raise UsageError(f"计划第 {index} 行或表格行 · {error}") from error
     if not steps:
         raise UsageError("文件中没有拍摄计划步骤")
@@ -388,11 +424,11 @@ def parse_document_plan(document, settings):
 
 
 def emit_frame(frame, path):
+    # run_steps already sends the file-specific notice to stderr and the
+    # structured journal. Keep stdout to the file and its measurements.
     if path:
         print(f"文件 {path}", flush=True)
     print(f"图像 {frame.statistics[0]} · BITPIX {frame.bitpix} · 中值 {frame.statistics[3]}", flush=True)
-    if frame.notice:
-        print(frame.notice, flush=True)
 
 
 def effective_output(settings, args, preview_frame=False):
@@ -518,17 +554,49 @@ def device_client(rig, settings, cancel, services=None, progress=None):
 
 
 def devices(args, settings, rig, cancel, progress, services):
-    from .indi import Cancelled, EquipmentError
+    from .components import camera_scan_hint, enabled_drivers
+    from .indi import Cancelled, EquipmentError, PIXEL_FIELDS
+    from .presets import camera_display_name, matching_cameras
+    from .usb_camera import USB_SETTING, available, discover_link, is_usb
 
     manager = services if args.action in ("scan", "connect") else None
-    with device_client(rig, settings, cancel, manager, progress) as client:
-        discovered = client.discover_equipment()
+    camera = rig["names"]["camera"]
+    role = getattr(args, "role", "")
+    pixel_size = getattr(args, "pixel_size", None)
+    if pixel_size is not None and (role != "camera" or not isfinite(pixel_size) or pixel_size <= 0):
+        raise UsageError("--pixel-size 仅用于 connect camera，单位为 μm，请填写正数")
+    search = args.action == "scan" or role in ("camera", "all")
+    release_usb = args.action == "disconnect" and role in ("camera", "all") and is_usb(camera)
+    if release_usb:
+        # WPD does not hold an open session between commands. Release the
+        # selection even after the camera has been unplugged or powered off.
+        update(settings, {USB_SETTING: ""})
+        print(f"已断开 {camera}")
+        if role == "camera" or not any(n and n != camera for n in rig["names"].values()):
+            return
+        search = False
+    requested = " ".join(getattr(args, "device", ())).strip()
+    local = role == "camera" and available() and is_usb(requested or camera)
+    network = None if local else device_client(rig, settings, cancel, manager, progress)
+    with discover_link(network, cancel, search=search, active=rig.get("usb_active", ""),
+                       connecting=args.action in ("connect", "disconnect")) as client:
+        drivers = enabled_drivers(settings)
+        expect_camera = (args.action == "connect" and (args.role == "camera" or args.role == "all" and camera)
+                         or args.action == "scan" and (camera or any(d.executable.endswith("_ccd") for d in drivers)))
+        discovered = client.discover_equipment(wait_for_camera=bool(expect_camera))
+        for warning in getattr(client, "warnings", ()):
+            progress(warning)
+        cameras = [d.name for d in discovered.values() if "camera" in d.roles]
         if args.action == "scan":
             for device in sorted(discovered.values(), key=lambda item: item.name):
-                state = "已连接" if device.connected else "未连接"
-                print(f"{device.name} · {', '.join(sorted(device.roles)) or '未知类型'} · {state}")
+                state = "未就绪" if not device.camera_ready else "已连接" if device.connected else "未连接"
+                label = camera_display_name(device.name) if "camera" in device.roles else device.name
+                title = device.name if label == device.name else f"{device.name} · {label}"
+                print(f"{title} · {', '.join(sorted(device.roles)) or '未知类型'} · {state}")
             if not discovered:
                 print("未发现 INDI 设备")
+            if not cameras and (expect_camera or not discovered):
+                print("未找到相机。" + camera_scan_hint(rig["host"], drivers))
             return
         if args.role == "all":
             if getattr(args, "device", None):
@@ -539,14 +607,18 @@ def devices(args, settings, rig, cancel, progress, services):
             failures = []
             for name in names:
                 try:
+                    if release_usb and name == camera:
+                        continue
                     if name not in discovered:
                         raise EquipmentError("服务器未列出此设备")
                     if args.action == "connect":
-                        client.connect_device(name)
+                        client.connect_device(name, camera=name == camera)
                         print(f"已连接 {name}")
                     else:
                         client.disconnect_device(name)
                         print(f"已断开 {name}")
+                    if name == camera:
+                        update(settings, {USB_SETTING: name if is_usb(name) and args.action == "connect" else ""})
                 except Cancelled:
                     raise
                 except (OSError, EquipmentError) as error:
@@ -554,13 +626,9 @@ def devices(args, settings, rig, cancel, progress, services):
             if failures:
                 raise EquipmentError("\n".join(failures))
             return
-        name = getattr(args, "device", None) or rig["names"][args.role]
+        name = requested or rig["names"][args.role]
         if args.action == "connect" and args.role == "camera" and args.device and name not in discovered:
-            from .presets import camera_display_name
-
-            model = re.compile(r"(?<!\w)" + re.escape(name.strip()) + r"(?!\w)", re.IGNORECASE)
-            matches = [d.name for d in discovered.values() if "camera" in d.roles
-                       and (model.search(d.name) or model.search(camera_display_name(d.name)))]
+            matches = matching_cameras(discovered, name)
             if len(matches) > 1:
                 raise UsageError("相机型号匹配多个设备，请输入完整名称 · " + "、".join(matches))
             if matches:
@@ -571,8 +639,25 @@ def devices(args, settings, rig, cancel, progress, services):
                 name = candidates[0]
         device = discovered.get(name)
         if device is None or (device.classified and args.role not in device.roles):
+            if args.role == "camera" and args.action == "connect":
+                detail = f"找不到相机 {name}。" if name else "请指定相机。"
+                if cameras:
+                    detail += "当前可选 · " + "、".join(cameras)
+                    if "GPhoto CCD" in cameras:
+                        detail += '。通用驱动不显示机型，确认仅接入目标相机后可用 astrow connect camera "GPhoto CCD"'
+                else:
+                    detail += camera_scan_hint(rig["host"], drivers)
+                raise EquipmentError(detail)
             raise EquipmentError(f"找不到所选 {args.role} 设备，请用 astrow scan 查看设备名")
         if args.action == "properties":
+            if is_usb(name):
+                if args.property and args.property != "CCD_EXPOSURE":
+                    raise EquipmentError("USB 直连仅支持读取快门时间 CCD_EXPOSURE")
+                if name not in client.times:
+                    client.connect_device(name, camera=True)
+                print(json.dumps({"transport": "Windows USB (WPD)", "exposure_seconds": client.times[name]},
+                                 indent=2))
+                return
             vectors = {
                 prop: {"state": vector.state, "permission": vector.permission, "values": vector.values,
                        "bounds": vector.bounds}
@@ -584,12 +669,103 @@ def devices(args, settings, rig, cancel, progress, services):
             print(json.dumps(vectors, ensure_ascii=False, indent=2))
             return
         if args.action == "connect":
-            client.connect_device(name)
-            update(settings, {f"connection/{args.role}": name})
+            if pixel_size is not None and is_usb(name):
+                raise UsageError("Windows USB 直连无需设置像元尺寸，请去掉 --pixel-size")
+            client.connect_device(name, camera=args.role == "camera")
+            if pixel_size is not None:
+                client.discover_equipment(.25)
+                client.set_gphoto_pixels(name, {k: pixel_size for k in PIXEL_FIELDS})
+                print(f"已确认像元尺寸 {pixel_size:g} μm")
+            values = {f"connection/{args.role}": name}
+            if args.role == "camera":
+                values[USB_SETTING] = name if is_usb(name) else ""
+            update(settings, values)
             print(f"已连接 {name}")
         else:
             client.disconnect_device(name)
+            if args.role == "camera":
+                update(settings, {USB_SETTING: ""})
             print(f"已断开 {name}")
+
+
+def plan_command(args, settings, rig, cancel):
+    from .catalogues import TYPE_OPTIONS
+    from .sky import catalogue
+    from .plan_files import read_document
+    from .planning import (REFOCUS_MINUTES, build_plan, focus_batches, local_time, slot_budget, suggestions)
+    from .site import site_settings
+    from .targets import COORDINATES, coordinate_target, parse_targets
+
+    if not settings.contains("site/latitude") or not settings.contains("site/longitude"):
+        raise UsageError("请先用 astrow site 设置观测地点")
+    site = site_settings(settings)
+    altitude = bounded(args.min_alt, 5, 85, "最低高度")
+    snapshot = capture_step(args, settings)
+    minutes = args.refocus_minutes
+    if minutes is None:
+        minutes = settings.value("planner/refocus_minutes", REFOCUS_MINUTES, type=int)
+    bounded(minutes, 0, 1440, "累计曝光对焦间隔")
+    if args.center is not None:
+        rig["goto_center"] = args.center
+    start = int(time())
+    targets = parse_targets("\n".join(args.targets), site, start) if args.targets else []
+    if args.targets_file:
+        targets += parse_targets(read_document(args.targets_file), site, start)
+    for key in COORDINATES:
+        for a, b in getattr(args, key) or []:
+            targets.append(coordinate_target(key, a, b, site, start))
+
+    def describe(track):
+        name, ra, dec = track.target
+        return {"target": name, "ra": ra, "dec": dec, "altitude": float(track.alt[0]),
+                "azimuth": track.azimuth, "state": track.state, "windows": track.windows}
+
+    options = dict(sun_limit=args.twilight, hours=args.hours)
+    filtering = args.object_type or args.min_size is not None
+    if targets and filtering:
+        raise UsageError("--object-type 和 --min-size 用于无目标时的可拍推荐。指定目标时请移除这两个选项。")
+    if not targets:
+        if args.save:
+            raise UsageError("请明确输入计划目标后再保存，已有计划未改动")
+        batches, _ = focus_batches(args.count, snapshot["exposure"], minutes * 60, 0)
+        duration = slot_budget(snapshot, args.count, args.guide, args.park, rig, sum(due for _, due in batches))
+        minimum = bounded(args.min_size if args.min_size is not None else 0, 0, 10800, "最小角尺寸")
+        choices = suggestions(site, altitude, start, cancel, duration=duration,
+                              group=TYPE_OPTIONS.get(args.object_type, ""), minimum=minimum, **options)
+        library = catalogue()
+        def recommendation(track, begin, end, peak):
+            group, size = library.properties.get(track.target, ("", 0))
+            return dict(describe(track), begin=begin, end=end, peak=peak, category=group or None,
+                        angular_size_arcmin=size or None)
+        if args.json:
+            print(json.dumps({"ok": True, "as_of": start, "site": site, "suggestions": [
+                recommendation(*item) for item in choices
+            ]}, ensure_ascii=False))
+        else:
+            print(f"{local_time(start)} · 本机时间 · 高度 ≥ {altitude:g}° · 每个目标至少预留 {duration} s")
+            for track, begin, end, peak in choices:
+                name = " · ".join(filter(None, (track.target[0], library.description(track.target))))
+                print(f"{name} · 高度/方位 {track.direction} · {local_time(begin)} – {local_time(end)}"
+                      f" · 窗口最高 {peak:.1f}°")
+            print("指定目标运行 astrow plan M31 M42 预览队列" if choices else "本时段无合适的推荐目标，可调整帧数或时段")
+        return
+    plan = build_plan(targets, site, altitude, snapshot, args.count, args.guide, args.adaptive,
+                      args.park, rig, start, cancel, refocus_minutes=minutes, **options)
+    if args.save:
+        if not plan.steps:
+            raise UsageError("没有可排入的目标，已有计划未改动\n" + plan.report())
+        update(settings, {"sequence/steps": json.dumps(validated(plan.steps), ensure_ascii=False),
+                          "planner/refocus_minutes": minutes})
+    if args.json:
+        print(json.dumps({"ok": True, "as_of": start, "site": site, "steps": plan.steps, "saved": args.save,
+                          "duplicates": plan.repeated, "targets": [
+                              dict(describe(item.track), scheduled=item.scheduled, reason=item.note,
+                                   begin=item.begin or None, end=item.end or None) for item in plan.entries
+                          ]}, ensure_ascii=False))
+    else:
+        print(plan.report())
+        if args.save:
+            print("已保存 · 使用 astrow sequence run --dry-run 检查，确认后运行 astrow sequence run")
 
 
 def execute(args, settings, cancel, progress, services=None):
@@ -597,12 +773,35 @@ def execute(args, settings, cancel, progress, services=None):
 
     action = args.action
     rig = rig_settings(settings)
+    if settings.invalid and action not in ("server", "guide-server", "site"):
+        progress("配置值无效，请检查设置 · " + "、".join(sorted(settings.invalid)))
+    if action == "catalog":
+        from .catalogues import SOURCES, directory, download, import_pack, installed
+        if args.mode == "download":
+            progress(f"正在下载 {SOURCES[args.pack].title}…")
+            size = download(args.pack, cancel, progress)
+            print(f"已安装 {SOURCES[args.pack].title} · {size:,} 条")
+        elif args.mode == "import":
+            key, size = import_pack(args.path, cancel)
+            print(f"已安装 {SOURCES[key].title} · {size:,} 条")
+        else:
+            packs = installed()
+            print(f"星表目录 · {directory()}")
+            for key, source in SOURCES.items():
+                records, error = packs.get(key, (None, ""))
+                state = f"已安装 {len(records):,} 条" if records else error or "未安装"
+                print(f"{key} · {source.title} · {state} · {source.detail}")
+        return
     if action == "status":
         print(f"INDI {rig['host']}:{rig['port']} · PHD2 {rig['guide_host']}:{rig['guide_port']}")
         states = None
         if args.live:
-            with device_client(rig, settings, cancel) as client:
+            from .usb_camera import discover_link
+            with discover_link(device_client(rig, settings, cancel), cancel, search=True,
+                               active=rig.get("usb_active", "")) as client:
                 states = client.discover_equipment()
+                for warning in getattr(client, "warnings", ()):
+                    progress(warning)
         for role, name in rig["names"].items():
             state = ""
             if name and states is not None:
@@ -617,9 +816,21 @@ def execute(args, settings, cancel, progress, services=None):
         update(settings, {prefix + "host": args.host.strip(), prefix + "port": bounded(args.port, 1, 65535, "端口")})
         return
     if action == "site":
+        if args.mount:
+            from .site import read_mount_site
+            if any(v is not None for v in (args.latitude, args.longitude, args.elevation)):
+                raise UsageError("--mount 只读取地点，不能同时写入经纬度")
+            value = read_mount_site(rig, cancel)
+            print(f"赤道仪回报 · 纬度 {value['latitude']:.6f}° · 经度 {value['longitude']:.6f}°"
+                  f" · 海拔 {value['elevation']:g} m")
+            print(f"核对后可保存 · astrow site {value['latitude']:.6f} {value['longitude']:.6f}"
+                  f" --elevation {value['elevation']:g}")
+            return
+        if args.latitude is None or args.longitude is None:
+            raise UsageError("请指定纬度和经度，或使用 astrow site --mount 读取赤道仪地点")
         update(settings, {"site/latitude": bounded(args.latitude, -90, 90, "纬度"),
                           "site/longitude": bounded(args.longitude, -180, 180, "经度"),
-                          "site/elevation": bounded(args.elevation, -500, 9000, "海拔"),
+                          "site/elevation": bounded(args.elevation or 0, -500, 9000, "海拔"),
                           "site/enabled": True})
         return
     if action == "output":
@@ -645,31 +856,14 @@ def execute(args, settings, cancel, progress, services=None):
     if action == "indi":
         return run_local_indi(args, settings, rig, cancel)
     if action in ("target", "goto", "plan"):
-        from .planning import REFOCUS_MINUTES, make_plan, resolve_targets
+        from .planning import resolve_targets
 
         if action == "target":
             for name, ra, dec in resolve_targets(" ".join(args.name)):
                 print(f"{name} · RA {ra:.6f}° · Dec {dec:+.6f}° · ICRS")
             return
         if action == "plan":
-            from .site import site_settings
-
-            if not settings.contains("site/latitude") or not settings.contains("site/longitude"):
-                raise UsageError("请先用 astrow site 设置观测地点")
-            altitude = bounded(args.min_alt, 5, 85, "最低高度")
-            snapshot = capture_step(args, settings)
-            minutes = args.refocus_minutes
-            if minutes is None:
-                minutes = settings.value("planner/refocus_minutes", REFOCUS_MINUTES, type=int)
-            bounded(minutes, 0, 1440, "累计曝光对焦间隔")
-            steps, report = make_plan("\n".join(args.targets), site_settings(settings), altitude,
-                                      snapshot, args.count, args.guide, args.adaptive, args.park, rig, int(time()), cancel,
-                                      refocus_minutes=minutes)
-            print(report)
-            if args.save and steps:
-                update(settings, {"sequence/steps": json.dumps(steps, ensure_ascii=False),
-                                  "planner/refocus_minutes": minutes})
-            return
+            return plan_command(args, settings, rig, cancel)
         steps = [goto_step(args, settings, rig)]
     elif action == "capture":
         steps = [capture_step(args, settings)]
@@ -785,8 +979,9 @@ def tools_command(args, settings, rig, cancel, progress):
 
         if not settings.contains("site/latitude") or not settings.contains("site/longitude"):
             raise UsageError("请先用 astrow site 设置观测地点")
+        site = site_settings(settings)
         frames = [alignment_sample(read_image(path, rig["preview_stretch"])) for path in args.files]
-        print(polar_error(frames, site_settings(settings)).description())
+        print(polar_error(frames, site).description())
 
 
 @contextmanager
@@ -808,14 +1003,17 @@ def cancellation(cancel):
 
 def dispatch(args, commands, services=None):
     if args.action == "doctor":
-        from .diagnostics import diagnose, print_checks
+        from .diagnostics import check_usb_camera, diagnose, print_checks
 
-        checks = diagnose(args.config)
+        checks = check_usb_camera() if args.camera else diagnose(args.config)
         ok = all(check["state"] != "error" for check in checks)
         if args.json:
             print(json.dumps({"ok": ok, "checks": checks}, ensure_ascii=False, indent=2))
         else:
-            print_checks(checks)
+            if args.camera:
+                print_checks(checks, f"AstroWeave {VERSION} · USB 相机通信检查（只读）")
+            else:
+                print_checks(checks)
         return 0 if ok else 1
     if args.action == "commands":
         print(argparse.ArgumentParser.format_help(commands), end="")
@@ -843,10 +1041,17 @@ def dispatch(args, commands, services=None):
 
     action = args.action
     mutation = (action not in {"status", "server", "guide-server", "site", "output", "scan", "properties", "target", "plan",
-                               "solve", "polar", "sequence", "indi"}
+                               "solve", "polar", "sequence", "indi", "catalog"}
                 or action == "sequence" and args.mode == "run" and not args.dry_run)
+    if os.name == "nt" and not mutation:
+        from .usb_camera import is_usb
+        # Even a read-only shutter query opens an exclusive WPD session.
+        probe = (action == "scan" or action == "properties" and args.role == "camera"
+                 or action in ("status", "sequence") and getattr(args, "live", False))
+        mutation = probe and is_usb(settings.value("connection/camera", "", type=str))
+    from .earth_orientation import report_orientation_once
     try:
-        with cancellation(cancel):
+        with cancellation(cancel), report_orientation_once(progress):
             if mutation:
                 with hardware_lock():
                     execute(args, settings, cancel, progress, services)
@@ -875,6 +1080,11 @@ def split_command(line, *, comments=False):
 
 def shell_words(line, interactive):
     while True:
+        # On Windows shlex preserves path separators. Only a standalone
+        # trailing backslash requests another line, never C:\images\.
+        if os.name == "nt" and line.endswith("\\") and line[-2:-1].isspace():
+            line = line[:-1] + input("...> " if interactive else "")
+            continue
         try:
             return split_command(line)
         except ValueError as error:

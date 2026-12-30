@@ -60,13 +60,18 @@ class GuideFeedback:
         self.address = rig["guide_host"], rig["guide_port"]
         self.tolerance = rig["guide_settle"]["pixels"]
         self.timeout = rig["guide_settle"]["timeout"]
+        self.recovery_seconds = rig["guide_settle"].get("time", 0)
         self.adjust, self.cancel, self.progress = adjust, cancel, progress
         self.adjust_exposure = adjust_exposure
         self.stop = Event()
         self.ended = Event()
         self.lock = Lock()
         self.good = 0
+        self.recovering = False
+        self.stable_since = 0
         self.interruptions = 0
+        self.saturated_frames = 0
+        self.last_saturation_notice = None
         self.settling = False
         self.active = True
         self.last = 0
@@ -142,7 +147,7 @@ class GuideFeedback:
                 with create_connection(self.address, timeout=min(3, self.timeout)) as wire:
                     wire.settimeout(.25)
                     if reconnect_deadline:
-                        self.progress("已重新连接 PHD2，等待连续三帧稳定导星")
+                        self.progress("已重新连接 PHD2，等待导星重新稳定")
                     self.read_events(wire)
             except OSError as error:
                 if self.stop.is_set() or self.cancel.is_set():
@@ -178,9 +183,11 @@ class GuideFeedback:
                 if line.strip():
                     self.event(json.loads(line))
 
-    def interrupt(self):
+    def interrupt(self, *, recover=True):
+        self.saturated_frames = 0
         with self.lock:
             self.good = 0
+            self.recovering = recover
             self.interruptions += 1
         self.samples.clear()
         self.review.clear()
@@ -219,12 +226,19 @@ class GuideFeedback:
             return
         if kind == "AppState":
             self.active = event.get("State") in ("Guiding", "LostLock")
-            self.interrupt()
+            self.interrupt(recover=self.recovering or event.get("State") == "LostLock")
             return
         if kind in ("StartGuiding", "Resumed", "SettleDone"):
             self.active = kind != "SettleDone" or event.get("Status") == 0
             self.settling = False
-            self.interrupt()
+            # A successful PHD2 settle has already observed the requested
+            # duration. Frames skipped during a dither are not a second loss.
+            settled = kind == "SettleDone" and self.active
+            self.interrupt(recover=not settled and (self.recovering or not self.active))
+            if settled:
+                self.last_frame = self.previous_timing = None
+                with self.lock:
+                    self.last = 0
             return
         if kind in ("SettleBegin", "Settling"):
             self.settling = True
@@ -243,6 +257,11 @@ class GuideFeedback:
         if axes is None:
             return
         frame = event.get("Frame")
+        stamp = event.get("Time")
+        if (("Frame" in event and (type(frame) is not int or frame < 0))
+                or ("Time" in event and (type(stamp) not in (int, float) or not 0 <= stamp < float("inf")))):
+            self.interrupt()
+            return
         if type(frame) is int:
             if self.last_frame is not None and frame != self.last_frame + 1:
                 self.interrupt()
@@ -255,12 +274,13 @@ class GuideFeedback:
             self.interrupt()
             return
         error_code = event.get("ErrorCode", 0)
-        if error_code not in (0, 1) or not all(isfinite(x) for x in (ra, dec, snr)) or snr <= 0:
+        if (type(error_code) is not int or error_code not in (0, 1)
+                or not all(isfinite(x) for x in (ra, dec, snr)) or snr <= 0):
             self.interrupt()
             return
         now = monotonic()
         freshness = max(5, self.cadence * 2.5)
-        measured = self.measurement_time(frame, event.get("Time"), now)
+        measured = self.measurement_time(frame, stamp, now)
         if now - measured > freshness or (self.last and measured <= self.last and event.get("Time") is not None):
             self.interrupt()
             return
@@ -268,9 +288,26 @@ class GuideFeedback:
             self.interrupt()
         with self.lock:
             self.last = measured
-            self.good = self.good + 1 if hypot(ra, dec) <= self.tolerance else 0
-            if not self.good:
+            if hypot(ra, dec) <= self.tolerance:
+                if not self.good:
+                    self.stable_since = measured
+                self.good += 1
+                # Only fresh observations can establish recovery. A timer or
+                # three rapid samples alone cannot qualify a short quiet gap.
+                if self.good >= 3 and measured - self.stable_since >= self.recovery_seconds:
+                    self.recovering = False
+            else:
+                self.good = 0
+                self.recovering = True
                 self.interruptions += 1
+        self.saturated_frames = self.saturated_frames + 1 if error_code == 1 else 0
+        # Borderline clipping and dithers can restart the streak repeatedly.
+        # Limit log entries while the panel still reports each clipped frame.
+        if (self.saturated_frames >= 3 and
+                (self.last_saturation_notice is None or now - self.last_saturation_notice >= 300)):
+            self.last_saturation_notice = now
+            self.progress("PHD2 导星星点持续饱和，仍按位置误差判断稳定性，饱和帧不参与自动调参。"
+                          "请缩短导星曝光、降低增益或改选较暗星点")
         if not self.adjust:
             return
         if error_code == 1 or event.get("RALimited") or event.get("DecLimited"):
@@ -401,6 +438,7 @@ class GuideFeedback:
 
     def wait_ready(self):
         deadline = monotonic() + self.timeout
+        notified = False
         while monotonic() < deadline:
             check_cancel(self.cancel)
             with self.lock:
@@ -408,8 +446,12 @@ class GuideFeedback:
                     raise EquipmentError(self.error)
                 if self.ended.is_set():
                     raise EquipmentError("PHD2 导星已结束")
-                if self.good >= 3 and monotonic() - self.last < max(5, self.cadence * 2.5):
+                recovering = self.recovering
+                if not recovering and self.good >= 3 and monotonic() - self.last < max(5, self.cadence * 2.5):
                     return self.interruptions
+            if recovering and not notified and self.recovery_seconds:
+                self.progress(f"导星反馈异常，等待连续稳定 {self.recovery_seconds:g} 秒且至少三帧达标")
+                notified = True
             self.cancel.wait(.15)
         raise EquipmentError("导星反馈未恢复稳定，已停止开启新曝光。请检查星点、云量和赤道仪跟踪")
 
@@ -418,7 +460,7 @@ class GuideFeedback:
             if self.error:
                 return "导星反馈中断 · " + self.error
             if self.interruptions != initial or monotonic() - self.last > max(5, self.cadence * 2.5):
-                return "本帧曝光期间导星超差或反馈中断，请检查星形"
+                return "本帧采集期间（含相机读出）导星超差或反馈中断，请检查星形"
         return ""
 
     def __enter__(self):

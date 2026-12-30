@@ -46,6 +46,7 @@ class ComponentTests(unittest.TestCase):
     def complete_step(self, code=0):
         self.dialog.finished(code, QProcess.ExitStatus.NormalExit)
 
+    @unittest.skipIf(os.name == "nt", "Linux APT driver installation")
     def test_empty_install_then_selected_camera_appears(self):
         self.assertFalse(self.page.empty.isHidden())
         self.assertEqual(len(self.dialog.missing), len(DRIVERS))
@@ -64,6 +65,7 @@ class ComponentTests(unittest.TestCase):
         self.assertNotIn(driver, self.dialog.missing)
         self.assertFalse(self.page.controls[driver.key].isChecked())
 
+    @unittest.skipIf(os.name == "nt", "Linux APT driver installation")
     def test_failed_or_unverified_install_can_retry_same_component(self):
         driver = self.choose("qhy")
         self.dialog.install.click()
@@ -77,6 +79,7 @@ class ComponentTests(unittest.TestCase):
         self.assertTrue(self.page.entries[driver.key].isHidden())
         self.assertTrue(self.dialog.install.isEnabled())
 
+    @unittest.skipIf(os.name == "nt", "Local INDI service is Linux-only")
     def test_inventory_uses_installed_executables_and_existing_settings(self):
         self.installed["indi_asi_ccd"] = "/usr/lib/astroweave/indi/bin/indi_asi_ccd"
         self.settings.setValue("drivers/zwo", True)
@@ -85,6 +88,15 @@ class ComponentTests(unittest.TestCase):
         self.dialog.refresh()
         self.assertEqual([d.key for d in enabled_drivers(self.settings)], ["zwo"])
         self.assertNotIn("zwo", [d.key for d in self.dialog.missing])
+        self.start.assert_not_called()
+
+    @unittest.skipUnless(os.name == "nt", "Windows remote INDI setup")
+    def test_windows_catalog_describes_remote_indi_and_offers_phd2(self):
+        self.assertEqual([d.key for d in self.dialog.missing], ["phd2"])
+        self.assertIn("INDI", self.dialog.detail.text())
+        self.assertTrue(self.page.start.isHidden())
+        self.assertTrue(self.dialog.install.isHidden())
+        self.assertEqual(enabled_drivers(self.settings), [])
         self.start.assert_not_called()
 
     def test_reject_missing_backup_before_install(self):

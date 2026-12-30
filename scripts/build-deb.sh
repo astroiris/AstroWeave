@@ -6,6 +6,8 @@ version=$(sed -n 's/^VERSION = "\([^"]*\)"$/\1/p' "$project/astroweave/__init__.
 test -n "$version"
 # Keep APT upgrades ordered after the development version reset.
 debian_epoch=1
+revision=$(cat "$project/packaging/debian/revision")
+case "$revision" in ''|*[!0-9]*) echo "Invalid Debian revision" >&2; exit 1;; esac
 
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
@@ -24,12 +26,18 @@ install -m 644 "$project"/astroweave/assets/ngc.json.gz "$application/assets"
 install -m 644 "$project/astroweave/assets/astroweave.png" "$icons"
 install -m 644 "$project/astroweave/assets/astroweave.png" "$application/assets"
 install -m 644 "$project"/astroweave/assets/*.txt "$project/packaging/debian/copyright" "$project/README.md" "$docs"
+install -d "$docs/docs/images"
+install -m 644 "$project/docs/cameras.md" "$project/docs/观测列表.md" "$project/docs/观测目标示例.txt" \
+    "$project/docs/大视场星云候选.txt" "$docs/docs/"
+for image in 自动编排预览 大视场星图 可拍推荐 扩展星表; do
+    install -m 644 "$project/docs/images/$image.png" "$docs/docs/images/"
+done
 install -m 644 "$project/packaging/debian/astroweave.desktop" "$package/usr/share/applications"
 
 size=$(du -sk "$package/usr" | cut -f1)
 cat > "$package/DEBIAN/control" <<CONTROL
 Package: astroweave
-Version: $debian_epoch:$version
+Version: $debian_epoch:$version-$revision
 Section: science
 Priority: optional
 Architecture: all
@@ -44,4 +52,4 @@ Description: astronomical equipment control and imaging
 CONTROL
 
 mkdir -p "$project/dist"
-dpkg-deb --root-owner-group --build "$package" "$project/dist/astroweave_${version}_all.deb"
+dpkg-deb --root-owner-group --build "$package" "$project/dist/astroweave_${version}-${revision}_all.deb"

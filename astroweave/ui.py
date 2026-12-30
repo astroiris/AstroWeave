@@ -57,7 +57,8 @@ QTabWidget::pane { border: 1px solid #353d45; }
 QTabBar::tab { background: #262a2e; color: #bac4cd; border: 1px solid #353d45; padding: 5px 9px; }
 QTabBar::tab:selected { background: #284150; color: #e5f2fc; border-bottom: 2px solid #74bbea; }
 QScrollArea { border: 0; }
-QTableWidget { background: #22262a; border: 1px solid #353d45; gridline-color: #39414a; }
+QTableWidget { background: #22262a; border: 1px solid #353d45; gridline-color: #39414a;
+    selection-background-color: #294c65; selection-color: #eff7fd; }
 QHeaderView::section { background: #29323a; color: #e1e9f0; border: 1px solid #424c56; padding: 4px; }
 QListWidget#atlasResults { background: #1b1e22; border: 1px solid #353d45; outline: none; }
 QListWidget#atlasResults::item { padding: 6px 7px; }

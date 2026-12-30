@@ -13,9 +13,11 @@ from .indi import Cancelled, EquipmentError, IndiClient
 from .phd2 import ensure_server, guide_connection, guide_snapshot, launch_options
 from .guiding import GuideMonitor
 from .manual_guiding import ManualGuideTuner
-from .components import LOCAL_HOSTS, SIMULATORS, enabled_drivers, local_indi_command
+from .components import LOCAL_HOSTS, SIMULATORS, camera_scan_hint, enabled_drivers, local_indi_command
 from .presets import camera_display_name
 from .ui import ACCENT, MUTED, ComboBox, button, column, label, panel, row
+from . import usb_camera
+from .usb_camera import USB_HINT, USB_SETTING, discover_link, is_usb
 
 def server_address(settings):
     return (settings.value("connection/host", "localhost", type=str).strip() or "localhost",
@@ -61,12 +63,16 @@ class ConnectionModel(QObject):
         self.simulator.finished.connect(self.simulator_stopped)
         self.simulator.errorOccurred.connect(self.simulator_error)
         self.last_simulator_output = ""
+        self.stopping_local = False
+        self.camera_operation = False
         self.local_mode = "simulator"
         self.pending_connection = None
         session.busy_changed.connect(self.end_operation)
         session.finished.connect(self.report_error)
 
     def select(self, role, name):
+        if role == "camera" and self.selections[role] != name:
+            self.settings.remove(USB_SETTING)
         self.selections[role] = name
         self.settings.setValue(f"connection/{role}", name)
         self.settings.sync()
@@ -98,6 +104,17 @@ class ConnectionModel(QObject):
     def scan(self):
         self.operate({}, True)
 
+    def inspect_usb(self):
+        from .diagnostics import check_usb_camera
+
+        def task(cancel, _progress, _image):
+            checks = check_usb_camera(cancel, locked=self.session.exclusive)
+            return "  |  ".join(c["detail"] for c in checks)
+
+        if self.session.start(task):
+            self.active = self.camera_operation = True
+            self.status.emit("正在检查 USB 识别和机身通信，不触发快门…")
+
     def connect_selected(self):
         choices = {role: name for role, name in self.selections.items() if name and role != "guide"}
         # PHD2 may run on a separate machine and is only part of batch connection when selected.
@@ -110,7 +127,14 @@ class ConnectionModel(QObject):
 
     def change_connection(self, role, connect):
         name = self.selections[role]
-        if name:
+        if role == "camera" and is_usb(name) and not connect:
+            if self.session.operation is None:
+                # The WPD worker already closed its session. No online camera
+                # or network connection is required to forget the binding.
+                local = usb_camera.CameraLink(None, [name], None)
+                result = ConnectionResult(local.cameras, None, {"camera": name}, [f"{name} · 已断开"])
+                self.apply(result, True, False, usb_only=True)
+        elif name:
             self.operate({role: name}, connect)
         elif connect:
             self.operate({role: ""}, True)
@@ -122,7 +146,15 @@ class ConnectionModel(QObject):
         guide_host, guide_port = guide_address(self.settings)
         guide_profile = self.settings.value("devices/guide/profile", "", type=str).strip()
         scan_indi = not choices or set(choices) != {"guide"}
+        search_usb = usb_camera.available() and (not choices or "camera" in choices)
+        usb_active = self.settings.value(USB_SETTING, "", type=str)
+        usb_only = set(choices) == {"camera"} and is_usb(choices.get("camera")) and search_usb
+        if scan_indi and not search_usb and not 1 <= port <= 65535:
+            self.status.emit("INDI 端口无效，请在「连接与启动」中重新保存端口")
+            return
         drivers = enabled_drivers(self.settings)
+        camera_requested = "camera" in choices or not choices and (
+            bool(self.selections["camera"]) or any(d.executable.endswith("_ccd") for d in drivers))
         if (scan_indi and connect and host in LOCAL_HOSTS and drivers
                 and self.session.operation is None and self.simulator.state() == QProcess.ProcessState.NotRunning):
             try:
@@ -140,12 +172,21 @@ class ConnectionModel(QObject):
         def task(cancel, progress, _image):
             result = ConnectionResult({}, None, {}, [])
             if scan_indi:
-                progress(f"扫描 INDI · {host}:{port}")
+                progress("正在查找 Windows USB 相机…" if search_usb else f"扫描 INDI · {host}:{port}")
                 try:
-                    with IndiClient(host, port, cancel) as client:
-                        result.equipment = client.discover_equipment()
+                    network = None if usb_only else IndiClient(host, port, cancel)
+                    with discover_link(network, cancel, search=search_usb, active=usb_active,
+                                       connecting="camera" in choices) as client:
+                        result.equipment = client.discover_equipment(wait_for_camera=camera_requested and connect)
+                        result.messages.extend(getattr(client, "warnings", ()))
+                        cameras = [d.name for d in result.equipment.values() if "camera" in d.roles]
                         if not choices:
-                            result.messages.append(f"发现 {len(result.equipment)} 台 INDI 设备")
+                            source = "USB / INDI" if search_usb else "INDI"
+                            result.messages.append(f"发现 {len(result.equipment)} 台 {source} 设备")
+                            if camera_requested and not cameras:
+                                result.messages.append("未找到相机。" + camera_scan_hint(host, drivers))
+                            if "GPhoto CCD" in cameras:
+                                result.messages.append("通用驱动以 GPhoto CCD 显示，按机身型号探测尼康请选用 Nikon 驱动")
                         handled = {}
                         for role, name in choices.items():
                             if role == "guide":
@@ -153,12 +194,19 @@ class ConnectionModel(QObject):
                             if not name:
                                 compatible = [device.name for device in result.equipment.values() if role in device.roles]
                                 if len(compatible) != 1:
-                                    result.messages.append("请从下拉框选择设备，再点击连接")
+                                    if role == "camera" and not compatible:
+                                        result.messages.append("未找到相机。" + camera_scan_hint(host, drivers))
+                                    else:
+                                        result.messages.append("请从下拉框选择设备，再点击连接")
                                     continue
                                 name = compatible[0]
                             device = result.equipment.get(name)
                             if device is None:
-                                result.messages.append(f"{name} · 服务器未列出此设备")
+                                message = (f"{name} · 未找到此机身，请检查 USB 连接" if is_usb(name)
+                                           else f"{name} · 服务器未列出此设备")
+                                if role == "camera":
+                                    message += "。请重新选择 " + "、".join(cameras) if cameras else "。" + camera_scan_hint(host, drivers)
+                                result.messages.append(message)
                                 continue
                             if device.classified and role not in device.roles:
                                 result.messages.append(f"{name} · 驱动类型与选定类别不匹配")
@@ -166,7 +214,7 @@ class ConnectionModel(QObject):
                             if name not in handled:
                                 try:
                                     if connect:
-                                        client.connect_device(name)
+                                        client.connect_device(name, camera=role == "camera" or choices.get("camera") == name)
                                     else:
                                         client.disconnect_device(name)
                                 except Cancelled:
@@ -176,11 +224,20 @@ class ConnectionModel(QObject):
                                     result.messages.append(f"{name} · {error}")
                                 else:
                                     handled[name] = True
-                                    result.messages.append(f"{name} · {'已连接' if connect else '已断开'}")
                             if handled[name]:
                                 result.accepted[role] = name
                         if handled:
                             result.equipment = client.discover_equipment(.4)
+                            for name, success in handled.items():
+                                if not success:
+                                    continue
+                                device = result.equipment.get(name)
+                                if (connect and (not device or not device.connected or not device.camera_ready)
+                                        or not connect and device and device.connected):
+                                    result.accepted = {k: v for k, v in result.accepted.items() if v != name}
+                                    result.messages.append(f"{name} · 未确认连接状态，请重新探测")
+                                else:
+                                    result.messages.append(f"{name} · {'已连接' if connect else '已断开'}")
                         for name, device in result.equipment.items():
                             if "camera" in device.roles and device.connected:
                                 exposure = client.vectors.get((name, "CCD_EXPOSURE"))
@@ -193,7 +250,14 @@ class ConnectionModel(QObject):
                 except Cancelled:
                     raise
                 except (EquipmentError, OSError) as error:
-                    result.messages.append(f"INDI {host}:{port} · {error}。检查服务器是否运行及端口是否正确")
+                    result.equipment.clear()
+                    result.accepted.clear()
+                    if search_usb:
+                        result.messages.append(str(error))
+                    elif isinstance(error, ConnectionRefusedError):
+                        result.messages.append(f"INDI {host}:{port} 拒绝连接。" + camera_scan_hint(host, drivers))
+                    else:
+                        result.messages.append(f"INDI {host}:{port} · {error}。检查服务器是否运行及端口是否正确")
             if check_guide:
                 progress(f"检查 PHD2 · {guide_host}:{guide_port}")
                 try:
@@ -216,13 +280,22 @@ class ConnectionModel(QObject):
 
         if "guide" in choices or ("mount" in choices and not connect):
             task = self.guide_tuner.handoff(task, allow_restore_failure=not connect)
-        if self.session.start(task, lambda result: self.apply(result, scan_indi, connect)):
+        if self.session.start(task, lambda result: self.apply(result, scan_indi, connect,
+                                                              usb_only=usb_only, keep_usb=not search_usb)):
             self.active = True
+            self.camera_operation = not choices or "camera" in choices
             self.status.emit("正在读取设备状态…")
             self.changed.emit()
 
-    def apply(self, result, scan_indi, connect):
+    def apply(self, result, scan_indi, connect, *, usb_only=False, keep_usb=False):
         if scan_indi:
+            if usb_only or keep_usb:
+                # A USB-only connection must not discard the mount and vice versa.
+                for name, device in self.equipment.items():
+                    if is_usb(name) == keep_usb:
+                        result.equipment.setdefault(name, device)
+                        if name in self.camera_limits:
+                            result.camera_limits.setdefault(name, self.camera_limits[name])
             self.equipment = result.equipment
             self.camera_limits = result.camera_limits
         if result.guide is not None:
@@ -234,6 +307,8 @@ class ConnectionModel(QObject):
             else:
                 self.selections[role] = name
                 self.settings.setValue(f"connection/{role}", name)
+                if role == "camera":
+                    self.settings.setValue(USB_SETTING, name if connect and is_usb(name) else "")
         for role, selection in self.selections.items():
             if not selection:
                 names = [device.name for device in self.equipment.values() if role in device.roles]
@@ -292,6 +367,7 @@ class ConnectionModel(QObject):
     def end_operation(self, busy):
         if not busy:
             self.active = False
+            self.camera_operation = False
         self.changed.emit()
 
     def start_simulator(self):
@@ -321,6 +397,7 @@ class ConnectionModel(QObject):
             self.status.emit(str(error))
             return
         self.local_directory = directory
+        self.stopping_local = False
         self.last_simulator_output = ""
         self.local_mode = mode
         self.simulator.start(command[0], command[1:])
@@ -342,6 +419,7 @@ class ConnectionModel(QObject):
 
     def stop_simulator(self, *, wait=False):
         if self.simulator.state() != QProcess.ProcessState.NotRunning:
+            self.stopping_local = True
             self.simulator.terminate()
             if wait:
                 if not self.simulator.waitForFinished(800):
@@ -359,10 +437,14 @@ class ConnectionModel(QObject):
         self.release_local_directory()
         self.pending_connection = None
         self.reset_endpoint()
-        message = self.last_simulator_output if exit_code and self.last_simulator_output else "本机服务已停止"
+        message = (self.last_simulator_output if exit_code and self.last_simulator_output and not self.stopping_local
+                   else "本机服务已停止")
+        self.stopping_local = False
         self.status.emit(message)
 
     def simulator_error(self, error):
+        if self.stopping_local and error == QProcess.ProcessError.Crashed:
+            return
         if error == QProcess.ProcessError.FailedToStart:
             self.release_local_directory()
         self.pending_connection = None
@@ -395,15 +477,40 @@ class ConnectionRow(QWidget):
         self.action = button("连接")
         self.action.clicked.connect(self.act)
         top.addWidget(self.action)
+        if not overview and self.role == "camera":
+            self.rescan = button("重新探测")
+            self.rescan.clicked.connect(model.scan)
+            top.addWidget(self.rescan)
+            if usb_camera.available():
+                self.usb_check = button("USB 检查")
+                self.usb_check.setToolTip("检查 Windows 设备识别和机身快门档位，不拍照，不保存连接")
+                self.usb_check.clicked.connect(model.inspect_usb)
+                top.addWidget(self.usb_check)
         layout.addLayout(top)
         self.details = label("", 11, MUTED)
         self.details.setWordWrap(True)
         layout.addWidget(self.details)
+        if not overview and self.role == "camera":
+            self.feedback = label("", 12, ACCENT)
+            self.feedback.setTextFormat(Qt.TextFormat.PlainText)
+            self.feedback.setWordWrap(True)
+            self.feedback.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            self.feedback.hide()
+            layout.addWidget(self.feedback)
+            model.status.connect(self.show_feedback)
+            if usb_camera.available():
+                self.show_feedback(USB_HINT)
         model.changed.connect(self.refresh)
         self.refresh()
 
     def select(self):
         self.model.select(self.role, self.combo.currentData() or "")
+
+    def show_feedback(self, text):
+        if self.model.active and not self.model.camera_operation:
+            return
+        self.feedback.setText(text)
+        self.feedback.setVisible(bool(text))
 
     def act(self):
         connected, _ = self.model.current(self.role)
@@ -422,12 +529,18 @@ class ConnectionRow(QWidget):
                     self.combo.setItemData(self.combo.count() - 1, name, Qt.ItemDataRole.ToolTipRole)
             self.combo.setCurrentIndex(max(0, self.combo.findData(selected)))
         connected, details = self.model.current(self.role)
-        self.state.setText("已连接" if connected else "未连接")
-        self.state.setStyleSheet("color: #9cd7ac" if connected else f"color: {MUTED}")
+        device = self.model.equipment.get(selected)
+        ready = connected and not (self.role == "camera" and device and not device.camera_ready)
+        self.state.setText("已连接" if ready else "未就绪" if connected else "未连接")
+        self.state.setStyleSheet("color: #9cd7ac" if ready else f"color: {MUTED}")
         self.action.setText(("断开" if self.model.in_use(self.role) else "使用") if connected else "连接")
         idle = self.model.session.operation is None
         self.combo.setEnabled(idle and self.role != "guide")
         self.action.setEnabled(idle)
+        if hasattr(self, "rescan"):
+            self.rescan.setEnabled(idle)
+        if hasattr(self, "usb_check"):
+            self.usb_check.setEnabled(idle)
         self.details.setText("  ·  ".join(details))
         self.details.setVisible(bool(details))
 
@@ -476,6 +589,7 @@ class EquipmentOverview(QWidget):
         layout.addWidget(block)
 
         self.simulator = button("启动本机模拟器")
+        self.simulator.setVisible(not usb_camera.available())
         self.simulator.clicked.connect(self.toggle_simulator)
         simulator_actions = row(spacing=7)
         simulator_actions.addWidget(self.simulator)
@@ -501,7 +615,8 @@ class EquipmentOverview(QWidget):
     def refresh(self):
         host, port = server_address(self.model.settings)
         count = sum(device.connected for device in self.model.equipment.values())
-        self.endpoint.setText(f"INDI {host}:{port}  ·  {len(self.model.equipment)} 台已探测  ·  {count} 台已连接")
+        source = "Windows USB  ·  " if usb_camera.available() else ""
+        self.endpoint.setText(f"{source}INDI {host}:{port}  ·  {len(self.model.equipment)} 台已探测  ·  {count} 台已连接")
         idle = self.model.session.operation is None
         self.scan.setEnabled(idle)
         self.connect_all.setEnabled(idle)

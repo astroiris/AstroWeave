@@ -26,7 +26,7 @@ class Parameter:
     zero_text: str = ""
 
 
-class CompactSeconds(QDoubleSpinBox):
+class CompactNumber(QDoubleSpinBox):
     def textFromValue(self, value):
         locale = self.locale()
         locale.setNumberOptions(locale.numberOptions() | QLocale.NumberOption.OmitGroupSeparator)
@@ -74,13 +74,18 @@ class ExposureControl(QWidget):
         self.minimum, self.maximum = parameter.minimum, parameter.maximum
         self.fallback = (self.minimum, self.maximum)
         self.seconds = min(self.maximum, max(self.minimum, value))
-        self.number = CompactSeconds()
+        self.number = CompactNumber()
         self.number.setKeyboardTracking(False)
         self.number.setStepType(QAbstractSpinBox.StepType.AdaptiveDecimalStepType)
         self.number.setAccessibleName(parameter.name)
         self.units = ComboBox()
         self.units.setAccessibleName("曝光时间单位")
         self.units.addItems([item[0] for item in self.UNITS])
+        self.times = ()
+        self.shutter = ComboBox()
+        self.shutter.setAccessibleName("机身快门时间")
+        self.shutter.hide()
+        self.shutter.currentIndexChanged.connect(self.select_shutter)
         self.slider = CaptureSlider() if with_slider else None
         layout = row(self, spacing=6)
         if self.slider is not None:
@@ -93,6 +98,7 @@ class ExposureControl(QWidget):
             self.slider.valueChanged.connect(self.move_slider)
         layout.addWidget(self.number)
         layout.addWidget(self.units)
+        layout.addWidget(self.shutter)
         self.units.currentIndexChanged.connect(self.update_display)
         self.number.valueChanged.connect(self.change_number)
         self.setValue(value)
@@ -102,16 +108,34 @@ class ExposureControl(QWidget):
 
     def setValue(self, value):
         value = min(self.maximum, max(self.minimum, value))
+        if self.times:
+            value = min(self.times, key=lambda t: abs(t - value))
         self.change_seconds(value)
         with QSignalBlocker(self.units):
             self.units.setCurrentIndex(0 if value < .001 else 1 if value < 1 else 2)
         self.update_display()
 
-    def set_driver_range(self, limits):
+    def set_driver_range(self, limits, times=()):
         if limits and all(isfinite(value) for value in limits) and limits[1] >= max(.000001, limits[0]):
             self.minimum, self.maximum = max(.000001, limits[0]), limits[1]
         else:
             self.minimum, self.maximum = self.fallback
+        if self.times != times:
+            self.times = times
+            with QSignalBlocker(self.shutter):
+                self.shutter.clear()
+                for seconds in times:
+                    self.shutter.addItem(f"{seconds:.8g} s", seconds)
+            self.shutter.setVisible(bool(times))
+            self.units.setVisible(not times)
+            self.number.setVisible(not times)
+            if self.slider is not None:
+                with QSignalBlocker(self.slider):
+                    self.slider.setMaximum(len(times) - 1 if times else 300)
+                    self.slider.setPageStep(1 if times else 15)
+        if times:
+            self.setValue(self.seconds)
+            return
         # Keep the displayed value and unit when rescanning the same camera.
         self.change_seconds(min(self.maximum, max(self.minimum, self.seconds)))
         self.update_display()
@@ -125,7 +149,20 @@ class ExposureControl(QWidget):
         self.change_seconds(round(value * self.UNITS[self.units.currentIndex()][1], 6))
         self.update_slider()
 
+    def select_shutter(self, index):
+        if 0 <= index < len(self.times):
+            self.setValue(self.times[index])
+
     def update_display(self):
+        if self.times:
+            index = self.times.index(self.seconds)
+            with QSignalBlocker(self.shutter):
+                self.shutter.setCurrentIndex(index)
+            if self.slider is not None:
+                with QSignalBlocker(self.slider):
+                    self.slider.setValue(index)
+                    self.slider.setEnabled(len(self.times) > 1)
+            return
         _, scale, _, _, decimals = self.UNITS[self.units.currentIndex()]
         with QSignalBlocker(self.number):
             self.number.setDecimals(decimals)
@@ -139,6 +176,9 @@ class ExposureControl(QWidget):
         return (low, high) if low < high else (self.minimum, self.maximum)
 
     def move_slider(self, position):
+        if self.times:
+            self.select_shutter(position)
+            return
         low, high = self.slider_band()
         exposure = exp(log(low) + (log(high) - log(low)) * position / self.slider.maximum())
         self.change_seconds(min(high, max(low, round(float(f"{exposure:.3g}"), 6))))

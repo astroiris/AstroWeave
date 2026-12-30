@@ -1,12 +1,14 @@
 """Local equipment presets for the capture workspace."""
 
 from dataclasses import dataclass
+import re
 
 from PyQt6.QtCore import QSettings, QSignalBlocker, pyqtSignal
 from PyQt6.QtWidgets import QHeaderView, QLineEdit, QStackedWidget, QTableWidget, QTabWidget, QWidget
 
 from .parameters import Parameter as P, field_value, form_layout, make_control, set_value, watch
 from .ui import ACCENT, MUTED, ComboBox, button, column, label, row, scrollable
+from .wpd import USB_SUFFIX
 
 
 @dataclass(frozen=True)
@@ -29,10 +31,51 @@ MAX_FILTERS = 16
 
 
 def camera_display_name(name):
+    # libgphoto2 reports Nikon Z 6II and Z 7II with an underscore. Keep
+    # instance suffixes, and always send the original INDI name on the wire.
+    nikon = re.fullmatch(r"Nikon(?: DSLR)?[ :]+Z\s*([67])_2(.*)", name, re.IGNORECASE)
+    if nikon:
+        return f"Nikon Z {nikon[1]}II{nikon[2]}"
+    if name == "GPhoto CCD":
+        return "GPhoto CCD（通用单反与微单）"
     for prefix, brand in (("ZWO CCD ", "ZWO "), ("ToupCam ", "图谱天文 ")):
         if name.startswith(prefix):
             return brand + name[len(prefix):]
     return name
+
+
+def matching_cameras(devices, query):
+    """Match a complete model or label. Never guess between multiple bodies."""
+    if query in devices:
+        return [query]
+
+    def compact(value):
+        text = re.sub(r"[\s_:]+", "", value.casefold())
+        model = re.fullmatch(r"(?:nikon(?:dslr)?)?z([67])(?:ii|2)", text)
+        return f"z{model[1]}ii" if model else text
+
+    wanted = compact(query)
+    if not wanted:
+        return []
+    matches = []
+    for device in devices.values():
+        if "camera" not in device.roles:
+            continue
+        labels = (device.name, camera_display_name(device.name))
+        aliases = {compact(label) for label in labels}
+        for label in labels:
+            # Strip only complete leading words, not arbitrary characters
+            # from the model (e.g. Z6 must not select a Z6 II).
+            model = re.sub(r"\s+#\d+$", "", USB_SUFFIX.sub("", label))
+            model = re.sub(r"^(Nikon(?: DSLR)?[ :]+Z\s*\d+(?:_2|II|III)?)\s+\d+$",
+                           r"\1", model, flags=re.IGNORECASE)
+            aliases.add(compact(model))
+            # Remove known brand/driver prefixes only, never a partial model.
+            aliases.add(compact(re.sub(r"^(?:Nikon(?: DSLR)?|ZWO(?: CCD)?|ToupCam|图谱天文)[ :]+",
+                                       "", model, flags=re.IGNORECASE)))
+        if wanted in aliases:
+            matches.append(device.name)
+    return sorted(matches)
 
 
 DEVICES = (

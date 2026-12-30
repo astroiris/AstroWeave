@@ -88,7 +88,8 @@ class FocusPanel(QWidget):
             field.setEnabled(not self.running)
         camera = self.model.selections["camera"]
         limits = self.model.camera_limits.get(camera, (None, None, None))[0]
-        self.fields["exposure"].set_driver_range(limits)
+        device = self.model.equipment.get(camera)
+        self.fields["exposure"].set_driver_range(limits, device.exposure_times if device and device.connected else ())
 
     def busy(self, busy):
         if not busy:

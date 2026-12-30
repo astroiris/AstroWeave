@@ -4,18 +4,19 @@ from collections import Counter
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
-import os
 from pathlib import Path
-from shutil import disk_usage
 from threading import Lock
 from time import monotonic
 from uuid import uuid4
 
 from . import VERSION
 from .indi import EquipmentError, IndiClient
-from .observing import check_connected, compile_steps, preflight, required_roles, run_steps, validate_windows
+from .exposure import available_space
+from .usb_camera import observing_link
+from .observing import (check_accessory_controls, check_camera_limits, check_connected, check_external_guide,
+                        check_guide_exposure, compile_steps, preflight, required_roles, run_steps, validate_windows)
 from .phd2 import request
-from .plates import local_solver
+from .plates import check_solver
 
 GUIDE_COMMANDS = {"guide", "stop_capture", "guide_loop", "dither"}
 
@@ -33,18 +34,10 @@ def output_preview(files, save, exposures):
             "pattern": files["pattern"]}
 
 
-def available_space(directory):
-    path = Path(directory)
-    parent = next(p for p in (path, *path.parents) if p.exists())
-    if not parent.is_dir() or not os.access(parent, os.W_OK | os.X_OK):
-        raise ValueError(f"无法写入图像保存目录 · {directory}")
-    return disk_usage(parent).free
-
-
 def live_checks(actions, rig, roles, cancel):
     connected = {}
     if roles:
-        with IndiClient(rig["host"], rig["port"], cancel) as client:
+        with observing_link(rig, roles, cancel, IndiClient) as client:
             client.discover_equipment()
             check_connected(client, (rig["names"][role] for role in roles), lambda _: None)
             for role in sorted(roles):
@@ -54,6 +47,7 @@ def live_checks(actions, rig, roles, cancel):
                 from .autofocus import focus_position
 
                 focus_position(client, rig["names"]["focus"])
+            check_accessory_controls(client, rig, actions)
             check_camera_limits(client, rig, actions, connected.get("filter"))
     guide_state = None
     if guide_required(actions):
@@ -62,34 +56,11 @@ def live_checks(actions, rig, roles, cancel):
         if any(step["kind"] != "stop_capture" and guide_required([step]) for step in actions):
             if not request(*endpoint, "get_connected", {}, cancel):
                 raise EquipmentError("PHD2 设备未连接，请先运行 astrow guide-connect")
+            if any(s["kind"] in ("guide", "guide_loop") for s in actions):
+                check_guide_exposure(rig, cancel)
+    elif any("sky" in step for step in actions):
+        guide_state = check_external_guide(rig, cancel)
     return {"devices": {role: device.name for role, device in connected.items()}, "phd2_state": guide_state}
-
-
-def check_camera_limits(client, rig, actions, wheel):
-    camera = rig["names"]["camera"]
-    exposure = client.vectors.get((camera, "CCD_EXPOSURE"))
-    bounds = exposure.bounds.get("CCD_EXPOSURE_VALUE") if exposure else None
-    frame_type = client.vectors.get((camera, "CCD_FRAME_TYPE"))
-    slots = {slot for slot, _ in wheel.filter_slots} if wheel else set()
-    for step in actions:
-        kind = step["kind"]
-        if kind == "expose":
-            seconds = step["exposure"]
-            chosen = step["filter_slot"]
-            if frame_type and f"FRAME_{step['frame']}" not in frame_type.values:
-                raise EquipmentError(f"{camera} 不支持 {step['frame']} 帧")
-        elif kind == "goto" and step["center"]:
-            seconds, chosen = rig["center_exposure"], 0
-        elif kind == "refocus":
-            seconds, chosen = rig["autofocus_exposure"], step["filter_slot"]
-        elif kind == "filter":
-            seconds, chosen = None, step["slot"]
-        else:
-            continue
-        if seconds is not None and bounds and not bounds[0] <= seconds <= bounds[1]:
-            raise EquipmentError(f"{camera} 的曝光 {seconds:g} s 超出驱动范围 {bounds[0]:g}–{bounds[1]:g} s")
-        if chosen and slots and chosen not in slots:
-            raise EquipmentError(f"{wheel.name} 未报告滤镜槽位 {chosen}")
 
 
 def preview(steps, rig, files, save, cancel, *, precheck=False, live=False):
@@ -119,10 +90,7 @@ def preview(steps, rig, files, save, cancel, *, precheck=False, live=False):
         if output:
             output["available_bytes"] = available_space(output["directory"])
         if solving:
-            local_solver()
-            if rig["index_dir"] and not any(path.is_file() for path in
-                                           Path(rig["index_dir"]).expanduser().glob("index-*.fits")):
-                raise EquipmentError("所选目录中找不到 index-*.fits")
+            check_solver(rig["index_dir"])
     if live:
         result["live"] = live_checks(actions, rig, roles, cancel)
     return result
@@ -155,8 +123,13 @@ class RunJournal:
     def frame(self, frame, path):
         self.frames += 1
         self.saved += bool(path)
+        filters = {}
+        if frame.wheel_slot:
+            filters = dict(wheel_slot=frame.wheel_slot, wheel_filter=frame.wheel_filter or None,
+                           camera_filter=str(frame.header.get("FILTER", "")).strip() or None)
         self.record("frame", step=self.step, frame=self.frames, path=path or None,
-                    size=frame.statistics[0], bitpix=frame.bitpix, median=frame.statistics[3], notice=frame.notice)
+                    size=frame.statistics[0], bitpix=frame.bitpix, median=frame.statistics[3],
+                    notice=frame.notice, **filters)
 
 
 def run_logged(path, source, steps, rig, files, save, cancel, progress, image_ready):

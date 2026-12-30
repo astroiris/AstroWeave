@@ -3,6 +3,7 @@
 from pathlib import Path
 from xml.etree import ElementTree
 from zipfile import BadZipFile, ZipFile
+from zlib import error as CompressionError
 
 MAX_CONTENT = 1024 * 1024
 MAX_STEPS = 1000
@@ -42,14 +43,14 @@ def read_word(path):
             if document.file_size > MAX_CONTENT:
                 raise ValueError("Word 计划正文超过 1 MiB")
             xml = package.read(document)
-    except (BadZipFile, KeyError, RuntimeError, NotImplementedError) as error:
+    except (BadZipFile, CompressionError, KeyError, RuntimeError, NotImplementedError) as error:
         raise ValueError("无法读取 Word 正文，请使用未加密的 .docx 文件") from error
     declarations = xml.replace(b"\0", b"").upper()
     if b"<!DOCTYPE" in declarations or b"<!ENTITY" in declarations:
         raise ValueError("Word 正文包含不支持的 XML 声明")
     try:
         body = ElementTree.fromstring(xml).find(WORD + "body")
-    except ElementTree.ParseError as error:
+    except (ElementTree.ParseError, LookupError) as error:
         raise ValueError("Word 计划正文格式无效") from error
     if body is None:
         raise ValueError("Word 计划缺少正文")

@@ -210,14 +210,16 @@ class PolarPage(CaptureTool):
 
     def showEvent(self, event):
         super().showEvent(event)
-        site = site_settings(self.settings) if self.settings.contains("site/latitude") and self.settings.contains("site/longitude") else None
+        try:
+            site = site_settings(self.settings)
+        except ValueError as error:
+            site = None
+            self.site_label.setText(f"{error} · 设置 → 观测地点")
         if self.samples and site != self.site:
             self.reset_samples()
         self.site = site
         if site:
             self.site_label.setText(f"{site['name'] or '观测地点'} · 纬度 {site['latitude']:+.5f}° · 经度 {site['longitude']:+.5f}°")
-        else:
-            self.site_label.setText("请先在「设置 → 观测地点」填写并保存所在地经纬度")
         self.update_actions(self.session.operation is not None)
 
     def update_actions(self, busy):

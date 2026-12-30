@@ -7,7 +7,8 @@ from PyQt6.QtCore import QSignalBlocker
 from PyQt6.QtWidgets import QCheckBox, QDoubleSpinBox, QLineEdit, QWidget
 
 from .connections import server_address
-from .indi import IndiClient
+from .indi import IndiClient, Vector, gphoto_info, pixel_values
+from .usb_camera import is_usb, request as usb_request
 from .ui import ACCENT, MUTED, ComboBox, button, column, label, row
 
 MANAGED = {"CONNECTION", "CCD_EXPOSURE", "CCD_ABORT_EXPOSURE", "EQUATORIAL_EOD_COORD",
@@ -22,6 +23,7 @@ class HardwareProperties(QWidget):
         self.device, self.model = device, model
         self.vectors = {}
         self.controls = {}
+        self.gphoto = False
         self.loaded_name = ""
         layout = column(self, (3, 8, 3, 5), 8)
         toolbar = row(spacing=7)
@@ -73,6 +75,11 @@ class HardwareProperties(QWidget):
         if not name:
             return
         def task(cancel, _progress, _image):
+            if is_usb(name):
+                times = usb_request("connect", cancel, name=name)["times"]
+                values = {f"档位 {i+1}": f"{t:.8g} s" for i, t in enumerate(times)}
+                return {"CCD_EXPOSURE": Vector("Text", values=values, label="机身快门时间",
+                                               group="Windows USB", permission="ro")}
             with IndiClient(host, port, cancel) as client:
                 client.discover_equipment()
                 return {key: deepcopy(vector) for (owner, key), vector in client.vectors.items()
@@ -84,10 +91,15 @@ class HardwareProperties(QWidget):
     def populate(self, name, vectors):
         self.loaded_name, self.vectors = name, vectors
         previous = self.properties.currentData()
+        sensor = vectors.get("CCD_INFO")
+        self.gphoto = gphoto_info(sensor, vectors.get("CCD_FORCE_BLOB"))
+        if self.gphoto and not pixel_values(sensor):
+            previous = "CCD_INFO"
         with QSignalBlocker(self.properties):
             self.properties.clear()
             for key, vector in sorted(vectors.items(), key=lambda item: (item[1].group, item[1].label)):
-                self.properties.addItem(f"{vector.group} · {vector.label}", key)
+                title = "像元尺寸 · CCD_INFO" if self.gphoto and key == "CCD_INFO" else f"{vector.group} · {vector.label}"
+                self.properties.addItem(title, key)
             self.properties.setCurrentIndex(max(0, self.properties.findData(previous)))
         self.render()
         self.status.setText(f"{name} · {len(vectors)} 组参数")
@@ -99,6 +111,10 @@ class HardwareProperties(QWidget):
         self.controls.clear()
         vector = self.vectors.get(self.properties.currentData())
         if vector is None:
+            self.update_actions()
+            return
+        if self.gphoto and self.properties.currentData() == "CCD_INFO":
+            self.render_pixels(vector)
             self.update_actions()
             return
         readonly = vector.permission == "ro"
@@ -130,6 +146,30 @@ class HardwareProperties(QWidget):
                 self.controls[key] = control
         self.update_actions()
 
+    def render_pixels(self, vector):
+        hint = label("请按机身规格填写像元尺寸。驱动会从首张照片读取分辨率和位深。", 12, MUTED)
+        hint.setWordWrap(True)
+        self.fields.addWidget(hint)
+        values = pixel_values(vector)
+        square = QCheckBox("方形像元，X 与 Y 相同")
+        square.setChecked(values.get("CCD_PIXEL_SIZE_X") == values.get("CCD_PIXEL_SIZE_Y"))
+        self.fields.addWidget(square)
+        for axis in ("X", "Y"):
+            key = "CCD_PIXEL_SIZE_" + axis
+            field = QDoubleSpinBox()
+            field.setDecimals(6)
+            field.setRange(0, vector.bounds.get(key, (0, 1e6))[1])
+            field.setPrefix(f"{axis}  ")
+            field.setSuffix(" μm")
+            field.setSpecialValueText("请输入像元尺寸")
+            field.setAccessibleName(f"{axis} 方向像元尺寸（μm）")
+            field.setValue(values.get(key, 0))
+            self.fields.addWidget(field)
+            self.controls[key] = field
+        self.square_pixels = square
+        self.controls["CCD_PIXEL_SIZE_Y"].setHidden(square.isChecked())
+        square.toggled.connect(self.controls["CCD_PIXEL_SIZE_Y"].setHidden)
+
     def exclusive(self, current, checked):
         if checked:
             for key, control in self.controls.items():
@@ -139,7 +179,7 @@ class HardwareProperties(QWidget):
     def write(self):
         name, property_name = self.loaded_name, self.properties.currentData()
         vector = self.vectors.get(property_name)
-        if not vector or self.model.selections[self.device.key] != name:
+        if not vector or vector.permission == "ro" or self.model.selections[self.device.key] != name:
             return
         values = {}
         for key, control in self.controls.items():
@@ -154,11 +194,22 @@ class HardwareProperties(QWidget):
         if vector.rule == "OneOfMany" and sum(value == "On" for value in values.values()) != 1:
             self.status.setText("请选择一个选项")
             return
+        pixels = self.gphoto and property_name == "CCD_INFO"
+        if pixels:
+            if self.square_pixels.isChecked():
+                values["CCD_PIXEL_SIZE_Y"] = values["CCD_PIXEL_SIZE_X"]
+            values["CCD_PIXEL_SIZE"] = values["CCD_PIXEL_SIZE_X"]
+            if not pixel_values(vector, values):
+                self.status.setText("请填写驱动范围内的实际像元尺寸（μm）")
+                return
         host, port = server_address(self.model.settings)
         def task(cancel, progress, _image):
             with IndiClient(host, port, cancel) as client:
                 client.discover_equipment()
-                client.command(name, property_name, values, seconds=30)
+                if pixels:
+                    client.set_gphoto_pixels(name, values)
+                else:
+                    client.command(name, property_name, values, seconds=30)
                 progress("驱动已接受参数")
                 return {key: deepcopy(item) for (owner, key), item in client.vectors.items()
                         if owner == name and key not in MANAGED and item.kind in ("Text", "Number", "Switch")}

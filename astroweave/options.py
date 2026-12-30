@@ -10,10 +10,12 @@ from PyQt6.QtWidgets import QCheckBox, QFileDialog, QLineEdit, QTabWidget, QWidg
 
 from .presets import DevicePresets, filter_presets
 from .exposure import DEFAULT_PATTERN, FORMATS, PREFIX, filename_preview
-from .site import SITE_FIELDS
+from .site import SITE_FIELDS, read_mount_site
+from .catalogue_dialog import CatalogueDialog
+from .catalogues import installed
 from .sky import REFERENCE_PLANES
 from .components import DriverOptions
-from .parameters import Parameter as P, add_fields, field_value, form_layout, watch
+from .parameters import Parameter as P, add_fields, field_value, form_layout, set_value, watch
 from .ui import ACCENT, MUTED, THEMES, ComboBox, button, column, label, panel, row, scrollable
 
 FILE_FIELDS = (
@@ -170,6 +172,13 @@ class OptionsPage(QWidget):
         session.busy_changed.connect(lambda busy: self.server.save.setDisabled(busy))
         self.files = FileOptions(settings, current_exposure)
         self.site = Preferences(settings, "site/", SITE_FIELDS, atlas_changed)
+        self.read_site = button("读取赤道仪地点")
+        self.read_site.setToolTip("只读取连接的赤道仪回报的观测地点，核对后点击保存设置")
+        self.site.layout().insertWidget(1, self.read_site)
+        self.site_session = session
+        self.read_site.clicked.connect(self.read_location)
+        session.busy_changed.connect(self.read_site.setDisabled)
+        session.busy_changed.connect(self.site.save.setDisabled)
         self.preview = Preferences(settings, "preview/", (
             P("stretch", "预览拉伸", "自动", choices=("自动", "线性", "反双曲正弦")),
             P("log_histogram", "直方图使用对数计数", True),
@@ -193,8 +202,16 @@ class OptionsPage(QWidget):
 
             check.toggled.connect(toggle)
             controls.addWidget(check)
+        self.catalogues = button("管理扩展星表…")
+        self.catalogues.clicked.connect(self.open_catalogues)
+        self.catalogues_changed = atlas_changed
+        controls.addWidget(self.catalogues)
+        self.pack_status = label("", 12, MUTED)
+        self.pack_status.setWordWrap(True)
+        controls.addWidget(self.pack_status)
+        self.refresh_catalogues()
         controls.addStretch()
-        self.tabs.addTab(view, "星图显示")
+        self.tabs.addTab(scrollable(view), "星图显示")
         self.drivers = DriverOptions(settings, connections)
         self.tabs.addTab(scrollable(self.drivers), "驱动与组件")
         self.presets = DevicePresets(settings, connections)
@@ -218,3 +235,30 @@ class OptionsPage(QWidget):
         self.tabs.addTab(appearance, "外观")
         self.tabs.currentChanged.connect(lambda index: self.files.refresh() if index == 1 else None)
         layout.addWidget(self.tabs, 1)
+
+    def refresh_catalogues(self):
+        packs = installed()
+        count = sum(bool(records) for records, _ in packs.values())
+        errors = sum(bool(error) for _, error in packs.values())
+        self.pack_status.setText(f"已安装 {count} 份扩展星表 · 星云与星团、IC、Gaia DR3 亮星"
+                                 + (f" · {errors} 份需重新下载" if errors else ""))
+
+    def read_location(self):
+        from .observing import rig_settings
+
+        def received(site):
+            for key, value in site.items():
+                set_value(self.site.controls[key], value)
+            self.site.status.setText("已读取，请核对经纬度和海拔后保存")
+
+        rig = rig_settings(self.site.settings)
+        if self.site_session.start(lambda cancel, *_: read_mount_site(rig, cancel), received):
+            self.site.status.setText("正在读取赤道仪地点…")
+            self.site_session.operation.failed.connect(self.site.status.setText)
+
+    def open_catalogues(self):
+        dialog = CatalogueDialog(self)
+        dialog.changed.connect(self.catalogues_changed)
+        dialog.changed.connect(self.refresh_catalogues)
+        dialog.exec()
+        dialog.deleteLater()

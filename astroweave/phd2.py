@@ -11,9 +11,37 @@ from time import monotonic
 from .indi import EquipmentError, check_cancel
 
 
+def checked_result(method, reply):
+    if "error" in reply:
+        error = reply["error"]
+        message = error.get("message") if isinstance(error, dict) else error
+        raise EquipmentError(error_message(str(message or "请求失败")))
+    result = reply.get("result")
+    valid = "result" in reply
+    if method == "get_connected":
+        valid = type(result) is bool
+    elif method == "get_app_state":
+        valid = isinstance(result, str) and bool(result)
+    elif method == "get_current_equipment":
+        valid = isinstance(result, dict)
+    elif method in ("get_profile", "get_profiles"):
+        profiles = result if method == "get_profiles" else [result]
+        valid = isinstance(profiles, list) and all(
+            isinstance(p, dict) and isinstance(p.get("name"), str) and type(p.get("id")) is int for p in profiles)
+    elif method == "get_exposure":
+        valid = type(result) in (int, float) and 0 < result < float("inf")
+    elif method == "get_exposure_durations":
+        valid = isinstance(result, list) and all(type(item) is int for item in result)
+    if not valid:
+        raise EquipmentError(f"PHD2 · {method} 返回的数据格式无效，请检查事件服务器")
+    return result
+
+
 def request(host, port, method, params, cancel, seconds=8, *, settle=False):
     deadline = monotonic() + seconds
     check_cancel(cancel)
+    if not 1 <= port <= 65535:
+        raise EquipmentError("PHD2 端口无效，请设置 1–65535 范围内的端口")
     with create_connection((host, port), timeout=min(3, seconds)) as wire:
         wire.settimeout(.25)
         message = {"jsonrpc": "2.0", "method": method, "params": params, "id": 1}
@@ -21,6 +49,7 @@ def request(host, port, method, params, cancel, seconds=8, *, settle=False):
         buffer = b""
         acknowledged = False
         settled = None
+        calibration_failure = None
         while monotonic() < deadline:
             check_cancel(cancel)
             try:
@@ -34,20 +63,29 @@ def request(host, port, method, params, cancel, seconds=8, *, settle=False):
                 line, buffer = buffer.split(b"\n", 1)
                 if not line.strip():
                     continue
-                reply = json.loads(line)
+                try:
+                    reply = json.loads(line)
+                except (ValueError, RecursionError) as error:
+                    raise EquipmentError("PHD2 消息格式错误，请检查事件服务器和端口") from error
                 if not isinstance(reply, dict):
                     continue
                 if reply.get("id") == 1:
-                    if "error" in reply:
-                        raise EquipmentError(error_message(reply["error"].get("message", "请求失败")))
+                    result = checked_result(method, reply)
                     if not settle:
-                        return reply.get("result")
+                        return result
                     acknowledged = True
+                # PHD2 can keep looping after calibration fails and never send
+                # SettleDone until we issue stop_capture. Retain an early event
+                # until this connection's guide request has been acknowledged.
+                if settle and method == "guide" and reply.get("Event") == "CalibrationFailed":
+                    calibration_failure = calibration_error(reply.get("Reason"))
+                if acknowledged and calibration_failure:
+                    raise EquipmentError(calibration_failure)
                 if settle and reply.get("Event") == "SettleDone":
                     settled = reply
                 if acknowledged and settled is not None:
                     if settled.get("Status") != 0:
-                        raise EquipmentError(error_message(settled.get("Error", "导星未稳定")))
+                        raise EquipmentError(error_message(str(settled.get("Error") or "导星未稳定")))
                     return settled
             if len(buffer) > 1_000_000:
                 raise EquipmentError("PHD2 返回过长消息")
@@ -132,11 +170,25 @@ def guide_connection(config, cancel, progress, *, connect=None, profile_name="")
     return connected, call("get_app_state")
 
 
+def calibration_error(reason):
+    reason = str(reason or "").strip()
+    message = "PHD2 · 导星校准失败"
+    if reason:
+        message += f" · {reason}"
+    if "star did not move enough" in reason.casefold():
+        return message + "。星点移动不足，请检查导星输出、赤道仪导星速度和 PHD2 校准步长"
+    return message + "。请查看 PHD2 校准日志"
+
+
 def error_message(message):
     hints = {
         "could not start guiding": "请在 PHD2 中确认导星相机和赤道仪均已配置并连接",
         "cannot disconnect equipment while capture active": "请先停止导星或循环曝光，等待相机结束当前帧",
         "equipment not connected": "请在导星页连接 PHD2 设备",
+        "failed to find a suitable guide star": (
+            "未找到合适的导星星点。请查看 PHD2 循环曝光，检查焦点、曝光、云量和星点筛选条件"),
+        "timed-out waiting for guider to settle": (
+            "导星未能按时稳定。请在 PHD2 检查丢星原因、跟踪误差和抖动后的恢复情况"),
     }
-    hint = hints.get(message)
+    hint = hints.get(message.strip().casefold().rstrip("."))
     return f"PHD2 · {message}" + (f"。{hint}" if hint else "")

@@ -99,6 +99,20 @@ def local_solver():
     return solver
 
 
+def solver_indexes(folder):
+    path = Path(folder).expanduser().resolve()
+    indexes = sorted(index for index in path.glob("index-*.fits") if index.is_file())
+    if not indexes:
+        raise EquipmentError("所选目录中找不到 index-*.fits")
+    return indexes
+
+
+def check_solver(folder):
+    local_solver()
+    if folder:
+        solver_indexes(folder)
+
+
 def solve_image(frame: CameraFrame, cancel, progress, index_folder="", hint=None, *, force=False, scale=None):
     check_cancel(cancel)
     if frame.wcs is not None and not force:
@@ -116,12 +130,9 @@ def solve_image(frame: CameraFrame, cancel, progress, index_folder="", hint=None
                 "--wcs", str(solution), "--new-fits", "none", "--cpulimit", "90",
                 "--downsample", "2" if max(mono.shape) > 2000 else "1"]
         if index_folder:
-            path = Path(index_folder).expanduser().resolve()
-            indexes = sorted(index for index in path.glob("index-*.fits") if index.is_file())
-            if not indexes:
-                raise EquipmentError("所选目录中找不到 index-*.fits")
+            indexes = solver_indexes(index_folder)
             if os.name == "nt":
-                index_path = path
+                index_path = indexes[0].parent
             else:
                 index_path = root / "indexes"
                 index_path.mkdir()
@@ -168,7 +179,12 @@ def solve_image(frame: CameraFrame, cancel, progress, index_folder="", hint=None
             lines = [line.strip() for line in diagnostics.splitlines() if line.strip()]
             detail = lines[-1] if lines else f"退出码 {process.returncode}"
             raise EquipmentError(f"未找到解。请检查曝光星点和索引覆盖范围。{detail}")
-        result = WCS(fits.getheader(solution)).celestial
+        header = fits.getheader(solution)
+        # solve-field outputs a header-only HDU. Its NAXIS=0 describes
+        # that file, not the detector to which the solution applies.
+        if header.get("NAXIS") == 0:
+            header.update(NAXIS=2, NAXIS1=mono.shape[1], NAXIS2=mono.shape[0])
+        result = WCS(header).celestial
         if not result.has_celestial:
             raise EquipmentError("解算器未返回有效的天球坐标")
         return replace(frame, wcs=result)
@@ -182,4 +198,4 @@ def write_solved_fits(frame, path):
             if CELESTIAL_KEYWORD.fullmatch(key):
                 header.remove(key, remove_all=True)
         header.update(frame.wcs.to_header(relax=True))
-    fits.PrimaryHDU(frame.pixels, header=header).writeto(path, overwrite=False)
+    fits.PrimaryHDU(frame.pixels, header=header).writeto(path, overwrite=False, checksum=True)

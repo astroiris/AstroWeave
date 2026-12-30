@@ -24,11 +24,26 @@ static int run(int argc, wchar_t **argv)
     DWORD length = GetModuleFileNameW(NULL, library_path, ARRAYSIZE(library_path));
     if (!length || length >= ARRAYSIZE(library_path))
         return launch_error(L"Could not locate the AstroWeave installation.");
-    wchar_t *filename = wcsrchr(library_path, L'\\') + 1;
+    wchar_t *filename = wcsrchr(library_path, L'\\');
+    if (!filename)
+        return launch_error(L"Could not locate the AstroWeave runtime directory.");
+    ++filename;
     if (filename - library_path + ARRAYSIZE(library) > ARRAYSIZE(library_path))
         return launch_error(L"The AstroWeave installation path is too long.");
+    /* The embedded interpreter lives one level below both launchers.
+       Extension modules loaded later also need its bundled VC runtime. */
+    wcscpy(filename, L"runtime");
+    if (!AddDllDirectory(library_path))
+        return launch_error(L"Could not register the bundled runtime directory.");
     wcscpy(filename, library);
 
+#ifdef ASTROWEAVE_DESKTOP
+    /* Python and Qt use the Universal CRT. Explorer may start a GUI
+       process with no console, leaving all three streams detached. */
+    if (_fileno(stdin) < 0) _wfreopen(L"NUL", L"r", stdin);
+    if (_fileno(stdout) < 0) _wfreopen(L"NUL", L"w", stdout);
+    if (_fileno(stderr) < 0) _wfreopen(L"NUL", L"w", stderr);
+#endif
     HANDLE running = CreateMutexW(NULL, FALSE, L"Local\\AstroWeaveRunning");
     HMODULE python = LoadLibraryExW(library_path, NULL,
                                    LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);

@@ -21,8 +21,9 @@ class TerminalTests(unittest.TestCase):
     def cli(self, *args, input=None):
         env = {key: value for key, value in os.environ.items() if key not in {"DISPLAY", "WAYLAND_DISPLAY"}}
         env["HOME"] = str(self.path)
-        return run([executable, "-m", "astroweave", "--terminal", "--config", str(self.settings), *args],
-                   input=input, capture_output=True, text=True, env=env, timeout=15)
+        # Match the Windows launcher even when the system code page is not UTF-8.
+        return run([executable, "-X", "utf8", "-m", "astroweave", "--terminal", "--config", str(self.settings), *args],
+                   input=input, capture_output=True, encoding="utf-8", env=env, timeout=15)
 
     def test_shell_and_desktop_settings_share_data_without_display(self):
         result = self.cli(input="server 127.0.0.1 17624\nstatus\nexit\n")
@@ -41,6 +42,17 @@ class TerminalTests(unittest.TestCase):
         file.write_text('[{"kind":[]}]')
         self.assertNotEqual(self.cli("sequence", "load", str(file)).returncode, 0)
         self.assertEqual(self.cli("sequence", "show").stdout, shown.stdout)
+
+    def test_coordinates_from_text_plan_survive_validation_and_reload(self):
+        file = self.path / "pointing.txt"
+        file.write_text("goto --coords 83.8 -5.4\ncapture --exposure 2 --count 4\n", encoding="utf-8")
+        loaded = self.cli("sequence", "load", str(file))
+        self.assertEqual(loaded.returncode, 0, loaded.stderr)
+        slew, exposure = json.loads(self.cli("sequence", "show").stdout)
+        self.assertAlmostEqual(slew["ra"], 83.8)
+        self.assertAlmostEqual(slew["dec"], -5.4)
+        self.assertEqual(exposure["target"], slew["target"])
+        self.assertEqual(exposure["count"], 4)
 
     def test_usage_errors_and_coordinate_lookup(self):
         result = self.cli("capture", "--exposure", "nan")
@@ -72,10 +84,10 @@ class TerminalTests(unittest.TestCase):
             report = self.cli("doctor", "--json")
             indi = next(item for item in json.loads(report.stdout)["checks"] if item["name"] == "INDI")
             self.assertEqual(indi["state"], "warning")
-            self.assertIn("尚未启动", indi["detail"])
+            self.assertIn("INDI 主机" if os.name == "nt" else "尚未启动", indi["detail"])
             scan = self.cli("scan")
             self.assertEqual(scan.returncode, 1)
-            self.assertIn("未启动", scan.stderr)
+            self.assertIn("INDI 主机" if os.name == "nt" else "未启动", scan.stderr)
             self.assertNotIn("Errno 111", scan.stderr)
 
     def test_text_plan_is_validated_before_any_step_runs(self):
@@ -120,6 +132,8 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(completion_choices(root, "sequence ", "ch"), ["check "])
         self.assertEqual(completion_choices(root, "connect ", "ca"), ["camera "])
         self.assertEqual(completion_choices(root, "capture ", "--expo"), ["--exposure "])
+        self.assertEqual(completion_choices(root, "catalog ", "im"), ["import "])
+        self.assertEqual(completion_choices(root, "catalog download ", "ne"), ["nebulae "])
 
     def test_dry_run_reports_effective_actions_and_never_creates_output(self):
         file = self.path / "plan.txt"
@@ -130,6 +144,9 @@ class TerminalTests(unittest.TestCase):
         self.assertIsNone(info["required_devices"]["camera"])
         self.assertEqual(info["frames"], 3)
         self.assertEqual(info["explicit_wait_seconds"], 7)
+        self.assertEqual(self.cli("sequence", "load", str(file)).returncode, 0)
+        saved = self.cli("sequence", "check", "--json")
+        self.assertEqual(json.loads(saved.stdout), info)
         result = self.cli("sequence", "run", str(file), "--dry-run", "--json", "--output", str(products))
         self.assertEqual(result.returncode, 1)
         self.assertFalse(json.loads(result.stdout)["ok"])
@@ -150,7 +167,7 @@ class TerminalTests(unittest.TestCase):
         file.write_text("等待 0\n", encoding="utf-8")
         result = self.cli("sequence", "run", str(file), "--log", str(log))
         self.assertEqual(result.returncode, 0, result.stderr)
-        before = log.read_text()
+        before = log.read_text(encoding="utf-8")
         records = [json.loads(line) for line in before.splitlines()]
         self.assertEqual(records[0]["event"], "run_started")
         self.assertIn("plan_sha256", records[0])
@@ -158,7 +175,46 @@ class TerminalTests(unittest.TestCase):
         report = self.cli("sequence", "report", str(log), "--json")
         self.assertEqual(json.loads(report.stdout)["status"], "completed")
         self.assertNotEqual(self.cli("sequence", "run", str(file), "--log", str(log)).returncode, 0)
-        self.assertEqual(log.read_text(), before)
-        log.write_text(before[:before.rfind("\n", 0, -1) + 1] + '{"event":"run_')
+        self.assertEqual(log.read_text(encoding="utf-8"), before)
+        log.write_text(before[:before.rfind("\n", 0, -1) + 1] + '{"event":"run_', encoding="utf-8")
         report = self.cli("sequence", "report", str(log), "--json")
         self.assertEqual(json.loads(report.stdout)["status"], "incomplete")
+
+    def test_bad_settings_never_redirect_to_the_default_port_and_can_be_repaired(self):
+        self.settings.write_text("[connection]\nport=bad\n[devices]\nguide\\port=99999\n")
+        invalid = self.cli("scan")
+        self.assertEqual(invalid.returncode, 1)
+        self.assertIn("端口", invalid.stderr)
+        self.assertNotIn("Traceback", invalid.stderr)
+        self.assertEqual(self.cli("server", "127.0.0.1", "17775").returncode, 0)
+        self.assertEqual(self.cli("guide-server", "127.0.0.1", "14444").returncode, 0)
+        status = self.cli("status")
+        self.assertIn("127.0.0.1:17775", status.stdout)
+        self.assertIn("127.0.0.1:14444", status.stdout)
+
+    def test_damaged_site_stops_plan_save_and_polar_before_reading_images(self):
+        self.settings.write_text("[site]\nlatitude=bad\nlongitude=120\n[sequence]\nsteps=keep\n")
+        for args in (("plan", "M42", "--save"), ("polar", "a.fits", "b.fits", "c.fits")):
+            with self.subTest(action=args[0]):
+                rejected = self.cli(*args)
+                self.assertEqual(rejected.returncode, 1, rejected.stderr)
+                self.assertIn("纬度", rejected.stderr)
+                self.assertNotIn("Traceback", rejected.stderr)
+                self.assertIn("steps=keep", self.settings.read_text())
+        self.assertEqual(self.cli("site", "0", "0").returncode, 0)
+        self.assertIn("steps=keep", self.settings.read_text())
+
+    def test_plan_typos_and_bad_numbers_are_rejected_before_any_action(self):
+        from astroweave.cli import read_sequence, UsageError
+
+        cfg = QSettings(str(self.settings), QSettings.Format.IniFormat)
+        for content in ('[{"kind":"expose","exposur":60}]',
+                        '[{"kind":"goto","ra":3}]', '[{"kind":"focus"}]',
+                        '[{"kind":"expose","count":4,"count":1}]',
+                        '[{"kind":"expose","gain":' + '9'*400 + '}]',
+                        '[{"kind":"expose","exposure":1e308}]',
+                        '['*1500 + ']'*1500, 'capture --hel'):
+            path = self.path / ("plan.txt" if content.startswith("capture") else "plan.json")
+            path.write_text(content)
+            with self.subTest(content=content[:45]), self.assertRaises(UsageError):
+                read_sequence(cfg, path)

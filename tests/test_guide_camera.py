@@ -97,6 +97,45 @@ class GuideCameraTests(unittest.TestCase):
         self.step(41, 243)
         self.assertNotIn("Hz", self.panel.camera_info.text())
 
+    def test_saturation_replaces_old_rms_and_clears_on_recovery_or_stop(self):
+        self.equipment()
+        self.receive({"Event": "StartGuiding"})
+        self.step(1, 1)
+        self.assertIn("RMS", self.panel.metrics.text())
+        self.receive({"Event": "StarLost"})
+        self.step(2, 2, ErrorCode=1)
+        self.assertEqual(self.monitor.state, "Guiding")
+        self.assertIn("饱和", self.panel.metrics.text())
+        self.assertFalse(self.monitor.samples)
+        self.step(3, 3)
+        self.assertNotIn("饱和", self.panel.metrics.text())
+        self.assertEqual(len(self.monitor.samples), 1)
+        self.step(4, 4, ErrorCode=1)
+        self.receive({"Event": "GuidingStopped"})
+        self.assertNotIn("饱和", self.panel.metrics.text())
+
+    def test_calibration_failure_ends_settling_and_keeps_reason(self):
+        notices = []
+        self.monitor.notice.connect(notices.append)
+        self.receive({"Event": "SettleBegin"})
+        self.receive({"Event": "CalibrationFailed", "Reason": "Dec Calibration Failed: star did not move enough"})
+        self.assertFalse(self.monitor.settling)
+        self.assertEqual(self.monitor.state, "LostLock")
+        self.assertIn("Dec Calibration Failed", notices[-1])
+        self.assertIn("校准步长", notices[-1])
+        self.receive({"Event": "CalibrationFailed"})
+        self.assertIn("校准日志", notices[-1])
+
+    def test_failed_star_selection_and_settle_display_reason_and_suggestion(self):
+        notices = []
+        self.monitor.notice.connect(notices.append)
+        for reason, hint in (("Failed to find a suitable guide star.", "星点筛选"),
+                             ("timed-out waiting for guider to settle", "跟踪误差")):
+            self.receive({"Event": "SettleDone", "Status": 1, "Error": reason})
+            self.assertIn(reason, notices[-1])
+            self.assertIn(hint, notices[-1])
+            self.assertEqual(self.monitor.state, "LostLock")
+
     def test_unknown_rpc_skips_only_that_method_until_reconnect(self):
         self.equipment()
         self.respond("get_limit_frame", error={"code": -32601, "message": "method not found"})
@@ -161,3 +200,15 @@ class GuideCameraTests(unittest.TestCase):
         self.assertIsNone(self.monitor.camera.limit_frame)
         self.assertFalse(self.monitor.samples)
         self.assertNotIn("Hz", self.panel.camera_info.text())
+
+    def test_unexpected_event_types_do_not_poison_the_ui(self):
+        self.receive({"Event": "AppState", "State": "Guiding"})
+        self.receive({"Event": "AppState", "State": {}})
+        self.assertEqual(self.monitor.state, "Guiding")
+        self.respond("get_connected", "false")
+        self.assertFalse(self.monitor.devices_connected)
+        self.respond("get_exposure", float("nan"))
+        self.assertIsNone(self.monitor.exposure)
+        self.receive({"Event": "GuideStep", "RADistanceRaw": 1e200, "DECDistanceRaw": 1, "SNR": 10})
+        self.receive({"Event": "StarLost"})
+        self.assertEqual(self.monitor.state, "LostLock")

@@ -1,9 +1,11 @@
 from PyQt6.QtCore import QByteArray, QTimer
 from PyQt6.QtGui import QFontDatabase, QKeySequence, QShortcut
-from PyQt6.QtWidgets import QMainWindow
+from PyQt6.QtWidgets import QDialog, QMainWindow
 
-from . import VERSION
+from . import VERSION, portable_settings
 from .capture import CapturePage
+from .catalogue_dialog import CatalogueDialog
+from .plan_dialog import PlanDialog
 from .presets import DEVICES, camera_display_name
 from .connections import server_address
 from .ui import MUTED, apply_theme, button, icon, label
@@ -14,6 +16,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.settings = settings
         self.closing_after_stop = False
+        self.closing_dialog = None
         self.setWindowTitle("AstroWeave · 天文设备控制")
         self.setWindowIcon(icon("brand"))
         self.setMinimumSize(800, 560)
@@ -31,8 +34,12 @@ class MainWindow(QMainWindow):
         quit_shortcut = QShortcut(QKeySequence.StandardKey.Quit, self)
         quit_shortcut.activated.connect(self.close)
         status = self.statusBar()
+        invalid = getattr(settings, "invalid", ())
+        if invalid:
+            status.showMessage("配置值无效，请在设置中重新保存 · " + "、".join(sorted(invalid)))
         status.setSizeGripEnabled(False)
-        version = label(f"AstroWeave {VERSION}", 11, MUTED)
+        build = " · 便携版" if portable_settings() else ""
+        version = label(f"AstroWeave {VERSION}{build}", 11, MUTED)
         version.setContentsMargins(0, 0, 8, 0)
         self.sequence_status = button("", kind="chartTool")
         self.sequence_status.setToolTip("查看正在执行的拍摄计划")
@@ -53,6 +60,7 @@ class MainWindow(QMainWindow):
         status.addPermanentWidget(version)
         self.capture.session.progress.connect(status.showMessage)
         self.capture.session.finished.connect(status.showMessage)
+        self.capture.connections.status.connect(status.showMessage)
         self.capture.session.busy_changed.connect(self.close_when_stopped)
         self.capture.connections.guide_tuner.session.busy_changed.connect(self.close_when_stopped)
         self.capture.atlas_page.survey.session.busy_changed.connect(self.close_when_stopped)
@@ -96,6 +104,25 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("组件正在安装，请等待安装结束")
             catalog.raise_()
             return
+        # A desktop can close the owner directly, bypassing the modal window's
+        # close event. Keep its event loop alive until its worker has stopped.
+        if self.closing_dialog is not None:
+            event.ignore()
+            return
+        for dialog in self.findChildren(QDialog):
+            if not isinstance(dialog, (PlanDialog, CatalogueDialog)):
+                continue
+            if not dialog.isVisible() and dialog.session.operation is None:
+                continue
+            event.ignore()
+            if any(child.isVisible() for child in dialog.findChildren(QDialog)):
+                self.statusBar().showMessage("请先关闭当前对话框")
+                return
+            self.closing_dialog = dialog
+            dialog.finished.connect(self.close_after_dialog)
+            self.statusBar().showMessage("正在关闭" + dialog.windowTitle() + "…")
+            dialog.reject()
+            return
         survey = self.capture.atlas_page.survey
         tuner = self.capture.connections.guide_tuner
         if any(session.operation is not None for session in (self.capture.session, survey.session, tuner.session)):
@@ -112,6 +139,10 @@ class MainWindow(QMainWindow):
         self.capture.connections.guide_monitor.stop()
         self.capture.connections.stop_simulator(wait=True)
         super().closeEvent(event)
+
+    def close_after_dialog(self, _result):
+        self.closing_dialog = None
+        QTimer.singleShot(0, self.close)
 
     def close_when_stopped(self, busy):
         if not busy and self.closing_after_stop:

@@ -3,7 +3,8 @@
 import gzip
 import json
 import math
-from functools import cache
+from functools import cache, lru_cache
+import re
 
 from astropy import units as u
 from astropy.coordinates import BarycentricMeanEcliptic, Galactic, ICRS, SkyCoord
@@ -13,6 +14,7 @@ from PyQt6.QtGui import QColor, QFont, QPainter, QPen, QPixmap, QRadialGradient
 from PyQt6.QtWidgets import QWidget
 
 from . import ASSETS
+from .catalogues import CATEGORIES, apparent_size, matches_group, read_pack, signature
 
 STAR_NAMES = {
     27989: "参宿四", 24436: "参宿七", 32349: "天狼星", 91262: "织女星",
@@ -45,7 +47,7 @@ def coordinates(ra, dec):
 
 
 @cache
-def load_catalogue():
+def builtin_catalogue():
     with gzip.open(ASSETS / "sky.json.gz", "rt", encoding="utf-8") as file:
         data = json.load(file)
     stars = data["stars"]
@@ -97,6 +99,159 @@ def load_catalogue():
     return stars, names, constellations, search, deep_objects
 
 
+def object_key(text):
+    key = "".join(text.casefold().split()).replace("−", "-").replace("–", "-")
+    for long, short in (("barnard", "b"), ("caldwell", "c"), ("sharpless", "sh2"), ("gaiadr3", "gaia")):
+        if key.startswith(long):
+            key = short + key[len(long):]
+            break
+    key = re.sub(r"^sh2-?(?=\d)", "sh2-", key)
+    return re.sub(r"^(ngc|ic|hip|m|sh2-|b|rcw|ldn|lbn|vdb|cr|mel|c)0+(?=\d)", r"\1", key)
+
+
+class Catalogue:
+    def __init__(self, files):
+        stars, names, lines, builtin, deep = builtin_catalogue()
+        self.targets = builtin.copy()
+        self.deep = deep.copy()
+        self.gaia = None
+        self.ambiguous = {}
+        self.extended = {}
+        self.properties = {}
+        duplicates = []
+        for params in files:
+            records, _ = read_pack(*params)
+            if not records:
+                continue
+            if params[0] == "gaia":
+                self.gaia = records
+                continue
+            if params[0] == "ic":
+                for name, (kind, size) in records.ngc.items():
+                    target = self.targets.get(name)
+                    if target and size >= self.properties.get(target, ("", 0))[1]:
+                        self.properties[target] = CATEGORIES.get(kind, ""), size
+            for obj in records:
+                name = obj.aliases[0]
+                if obj.duplicate:
+                    duplicates.append((name, obj))
+                    continue
+                target = self.targets.get(name)
+                if target is None:
+                    target = name, obj.ra, obj.dec
+                    self.deep.append((name, target, obj.size >= 20, obj.magnitude))
+                    self.extended[name] = obj
+                self.properties[target] = obj.category, obj.size
+                for alias in obj.aliases:
+                    self.targets.setdefault(alias, target)
+                    other = self.targets[alias]
+                    if other != target and alias.startswith(("Mel ", "Cr ")) and other not in self.properties:
+                        self.properties[other] = obj.category, obj.size
+                    if " @" in alias:
+                        key = object_key(alias.split(" @")[0])
+                        self.ambiguous.setdefault(key, []).append(alias)
+        for name, obj in duplicates:
+            self.targets.setdefault(name, self.targets.get(obj.duplicate, (name, obj.ra, obj.dec)))
+        self.lookup = {}
+        for name, target in self.targets.items():
+            self.lookup.setdefault(object_key(name), target)
+        for name, target, _, _ in self.deep:
+            if target not in self.properties:
+                group = "暗星云" if name == "B 33" else next(
+                    (g for g in ("暗星云", "星云", "星团", "星系") if g in target[0]), "")
+                if group:
+                    self.properties[target] = group, 0
+        self.data = stars, names, lines, self.targets, self.deep
+
+    def description(self, target):
+        group, minutes = self.properties.get(target, ("", 0))
+        return " · ".join(filter(None, (group, apparent_size(minutes))))
+
+    def browse(self, group, minimum):
+        """Browse deep sky targets only. Unknown sizes stay out of size filters."""
+        return sorted((target for target, (category, minutes) in self.properties.items()
+                       if matches_group(category, group) and minutes >= minimum),
+                      key=lambda target: (-self.properties[target][1], target[0]))
+
+    def exact(self, text):
+        key = object_key(text)
+        if key.startswith("gaia"):
+            return self.gaia.find(key[4:]) if self.gaia else None
+        if key.isdecimal():
+            key = "hip" + key
+        return self.lookup.get(key)
+
+    def search(self, text):
+        key = object_key(text)
+        if key.startswith("gaia"):
+            target = self.exact(text)
+            return [target] if target else []
+        if key.isdecimal():
+            key = "hip" + key
+        matches = sorted((name for name in self.lookup if key in name),
+                         key=lambda name: (name != key, not name.startswith(key), len(name), name))
+        return list(dict.fromkeys(self.lookup[name] for name in matches))
+
+    def missing(self, text):
+        key = object_key(text)
+        if key in self.ambiguous:
+            return "编号对应多个位置，请指定 " + " 或 ".join(self.ambiguous[key])
+        if key.startswith("gaia"):
+            return ("请在「设置 → 星图显示」下载 Gaia DR3 亮星表" if self.gaia is None else
+                    "请填写完整 Gaia DR3 source_id，当前仅收录 G ≤ 8 的亮星")
+        if re.match(r"(ic|sh2-|b|rcw|ldn|lbn|vdb|cr|mel|c)\d", key):
+            return "可在「设置 → 星图显示」检查扩展星表"
+        return "请核对星表前缀和编号"
+
+
+@lru_cache(maxsize=1)
+def _catalogue(files):
+    return Catalogue(files)
+
+
+def catalogue():
+    return _catalogue(signature())
+
+
+def load_catalogue():
+    return catalogue().data
+
+
+class LabelLayout:
+    """Place labels after symbols so later symbols cannot obscure earlier text."""
+
+    def __init__(self, painter, width, height):
+        self.painter = painter
+        self.bounds = QRectF(0, 0, width, height)
+        self.metrics = painter.fontMetrics()
+        self.used = np.zeros((height // 4 + 1, width // 4 + 1), dtype=bool)
+
+    def cells(self, rect):
+        return self.used[max(0, int(rect.top() // 4)):max(0, int(rect.bottom() // 4) + 1),
+                         max(0, int(rect.left() // 4)):max(0, int(rect.right() // 4) + 1)]
+
+    def reserve(self, box):
+        self.cells(box)[:] = True
+
+    def draw(self, point, name, color, selected=False):
+        w, h = self.metrics.horizontalAdvance(name) + 6, self.metrics.height() + 2
+        gap = 14 if selected else 7
+        x, y = point.x(), point.y()
+        boxes = [QRectF(left, top, w, h) for left in (x + gap, x - gap - w)
+                 for top in (y - h - 3, y + 3)]
+        boxes = [box for box in boxes if self.bounds.contains(box)]
+        best = next((box for box in boxes if not self.cells(box).any()), None)
+        if best is None:
+            if not selected or not boxes:
+                return
+            best = min(boxes, key=lambda box: self.cells(box).sum())
+        self.reserve(best)
+        self.painter.fillRect(best, QColor(13, 20, 43, 225 if selected else 150))
+        self.painter.setPen(color)
+        self.painter.drawText(best, Qt.AlignmentFlag.AlignCenter, name)
+        return best
+
+
 class SkyAtlas(QWidget):
     view_changed = pyqtSignal(str, str)
     target_picked = pyqtSignal(object)
@@ -108,12 +263,14 @@ class SkyAtlas(QWidget):
         self.setAccessibleName("交互星图")
         self.setToolTip("点击选择目标，拖动平移，滚轮缩放")
         self.setCursor(Qt.CursorShape.OpenHandCursor)
-        self.stars, self.names, self.constellations, self.targets, self.deep_objects = load_catalogue()
+        self.reload_catalogue()
         self.show_grid = True
         self.reference_planes = ()
         self.show_lines = True
         self.show_deep_objects = True
         self.show_deep_labels = True
+        self.filtered = None
+        self.label_hits = []
         self.drag = None
         self.moved = False
         self.render_key = None
@@ -125,6 +282,17 @@ class SkyAtlas(QWidget):
         self.target = None
         self.refresh()
 
+    def reload_catalogue(self):
+        self.library = catalogue()
+        self.stars, self.names, self.constellations, self.targets, self.deep_objects = self.library.data
+        self.render_key = None
+        self.update()
+
+    def visible_gaia(self):
+        if self.library.gaia:
+            yield from self.library.gaia.visible(self.ra, self.dec, self.field,
+                                                  self.field * self.height() / max(1, self.width()))
+
     def center_on(self, target):
         self.target = target
         _, self.ra, self.dec = target
@@ -134,6 +302,13 @@ class SkyAtlas(QWidget):
     def highlight(self, target):
         self.target = target
         self.update()
+
+    def filter_deep(self, targets):
+        selected = None if targets is None else frozenset(targets)
+        if self.filtered != selected:
+            self.filtered = selected
+            self.render_key = None
+            self.update()
 
     def project(self, ra, dec):
         scale = self.width() / self.field
@@ -148,7 +323,19 @@ class SkyAtlas(QWidget):
             _, ra, dec = target
             if abs(dec - self.dec) > half_height or abs(ra_delta(ra, self.ra)) > half_width:
                 continue
-            if (magnitude is None and self.field <= 12) or (
+            if self.filtered is not None:
+                if target in self.filtered:
+                    yield designation, target, common
+                continue
+            extra = self.library.extended.get(designation)
+            if extra and self.field > 12 and extra.kind in ("DN", "RN", "HII", "C+N", "NB", "SNR", "EN"):
+                # Clouds with no measured magnitude can still be the largest
+                # objects in a wide field. Use their angular extent for zoom.
+                minimum = self.field * (1.8 if extra.kind == "DN" else .95)
+                if extra.size >= minimum:
+                    yield designation, target, common
+                continue
+            if (common and self.field <= 48) or (magnitude is None and self.field <= 12) or (
                     magnitude is not None and magnitude <= magnitude_limit):
                 yield designation, target, common
 
@@ -199,6 +386,13 @@ class SkyAtlas(QWidget):
         super().hideEvent(event)
 
     def pick_target(self, position):
+        # A click on a deep-sky label names the object even if a Gaia
+        # star is projected directly behind the text.
+        if self.render_key == self.current_view():
+            for rect, target in self.label_hits:
+                if rect.contains(position):
+                    self.target_picked.emit(target)
+                    return
         scale = max(self.width(), 1) / self.field
         ra = (self.ra + (self.width() / 2 - position.x()) / scale) % 360
         dec = self.dec + (self.height() / 2 - position.y()) / scale
@@ -210,6 +404,9 @@ class SkyAtlas(QWidget):
             name = STAR_NAMES.get(hip) or self.names.get(hip) or (
                 f"HIP {hip}" if hip else f"恒星 · {coordinates(star_ra, star_dec)}")
             candidates.append((magnitude, (name, star_ra, star_dec)))
+        for a, b, mag, source in self.visible_gaia():
+            if abs(b - dec) <= limit and abs(ra_delta(a, ra)) <= limit:
+                candidates.append((mag * 1000, (f"Gaia DR3 {source}", float(a), float(b))))
         if self.show_deep_objects:
             candidates.extend((-2000, target) for _, target, _ in self.visible_deep_objects()
                               if abs(target[2] - dec) <= limit and abs(ra_delta(target[1], ra)) <= limit)
@@ -222,9 +419,13 @@ class SkyAtlas(QWidget):
         if nearby:
             self.target_picked.emit(min(nearby)[2])
 
+    def current_view(self):
+        return (self.size(), self.devicePixelRatioF(), self.ra, self.dec, self.field,
+                self.show_grid, self.show_lines, self.show_deep_objects, self.show_deep_labels,
+                self.reference_planes, self.target)
+
     def paintEvent(self, _event):
-        key = (self.size(), self.devicePixelRatioF(), self.ra, self.dec, self.field,
-               self.show_grid, self.show_lines, self.show_deep_objects, self.show_deep_labels, self.reference_planes, self.target)
+        key = self.current_view()
         if key != self.render_key:
             ratio = self.devicePixelRatioF()
             rendered = QPixmap(self.size() * ratio)
@@ -258,8 +459,12 @@ class SkyAtlas(QWidget):
         font = QFont(self.font())
         font.setPixelSize(11)
         painter.setFont(font)
-
+        labels = LabelLayout(painter, width, height)
+        self.label_hits = []
+        names = []
         if self.show_grid:
+            labels.reserve(QRectF(0, 0, width, 18))
+            labels.reserve(QRectF(0, 0, 33, height))
             grid_pen = QPen(QColor("#29334c"), 1, Qt.PenStyle.DotLine)
             grid_labels = QColor("#8795b2")
             step = 30 if self.field > 125 else 15 if self.field > 45 else 5 if self.field > 18 else 2
@@ -293,7 +498,7 @@ class SkyAtlas(QWidget):
                 if abs(point.x() - previous.x()) < 180 * scale:
                     painter.drawLine(previous, point)
                     if not labeled and 12 < point.x() < width - 130 and 22 < point.y() < height - 25:
-                        painter.drawText(point + QPointF(4, -4), caption)
+                        names.append((point, caption, QColor(color), None))
                         labeled = True
                 previous = point
 
@@ -307,8 +512,7 @@ class SkyAtlas(QWidget):
                             painter.drawLine(a, b)
                 point = project(ra, dec)
                 if self.rect().contains(point.toPoint()) and (name, ra, dec) != self.target:
-                    painter.setPen(QColor("#a7b8eb"))
-                    painter.drawText(point + QPointF(8, -8), name)
+                    names.append((point, name, QColor("#a7b8eb"), None))
 
         painter.setPen(Qt.PenStyle.NoPen)
         faint = QColor("#6c7fa6")
@@ -316,6 +520,10 @@ class SkyAtlas(QWidget):
         warm = QColor("#f9d7b6")
         cool = QColor("#9dc7ff")
         visible_dec = center_y / scale
+        painter.setBrush(QColor("#94a9c9"))
+        for a, b, mag, _ in self.visible_gaia():
+            radius = max(.55, 1.35 - mag / 10)
+            painter.drawEllipse(project(a, b), radius, radius)
         for ra, dec, magnitude, color, hip in reversed(self.stars):
             if abs(dec - self.dec) > visible_dec or abs(ra_delta(ra, self.ra)) > self.field / 2:
                 continue
@@ -331,39 +539,53 @@ class SkyAtlas(QWidget):
             painter.setBrush(shade)
             painter.drawEllipse(point, radius, radius)
             name = STAR_NAMES.get(hip) or self.names.get(hip)
+            if magnitude < 3200:
+                labels.reserve(QRectF(point.x() - 3, point.y() - 3, 6, 6))
             if name and magnitude < 1150 and (name, ra, dec) != self.target:
-                painter.setPen(neutral)
-                painter.drawText(point + QPointF(7, 12), name)
-                painter.setPen(Qt.PenStyle.NoPen)
+                names.append((point, name, neutral, (name, ra, dec)))
 
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.setPen(QPen(QColor("#c79ce1"), 1))
+        deep_color = QColor("#c79ce1")
+        painter.setPen(QPen(deep_color, 1))
+        footer = "Stellarium · OpenNGC · ICRS"
+        labels.reserve(QRectF(width - painter.fontMetrics().horizontalAdvance(footer) - 17, height - 28,
+                              painter.fontMetrics().horizontalAdvance(footer) + 17, 28))
         if self.show_deep_objects:
-            label_cells = set()
             for designation, target, common in self.visible_deep_objects():
                 if target == self.target:
                     continue
                 point = project(*target[1:])
                 if not self.rect().contains(point.toPoint()):
                     continue
-                painter.drawRect(QRectF(point.x() - 3, point.y() - 3, 6, 6))
-                cell = (int(point.x() / 68), int(point.y() / 18))
-                if self.show_deep_labels and cell not in label_cells and (self.field < 24 or (common and self.field < 74)):
-                    label_cells.add(cell)
-                    painter.drawText(point + QPointF(6, -5), designation)
+                symbol = QRectF(point.x() - 3, point.y() - 3, 6, 6)
+                painter.drawRect(symbol)
+                labels.reserve(symbol)
+                if self.show_deep_labels and (self.field < 24 or (common and self.field < 74)
+                                              or self.filtered is not None):
+                    names.append((point, designation, deep_color, target))
         if self.target:
             name, ra, dec = self.target
             point = project(ra, dec)
-            painter.setPen(QPen(QColor("#8ecbfa"), 1.3))
+            color = QColor("#8ecbfa")
+            painter.setPen(QPen(color, 1.3))
             painter.drawEllipse(point, 10, 10)
-            painter.drawText(point + QPointF(13, -9), name)
+            labels.reserve(QRectF(point.x() - 10, point.y() - 10, 20, 20))
+            if self.rect().contains(point.toPoint()):
+                rect = labels.draw(point, name, color, selected=True)
+                if rect is not None:
+                    self.label_hits.append((rect, self.target))
         else:
+            labels.reserve(QRectF(center_x - 10, center_y - 10, 20, 20))
             painter.setPen(QPen(QColor("#828bbd"), 1))
             for a, b in ((-10, -4), (4, 10)):
                 painter.drawLine(QPointF(center_x + a, center_y), QPointF(center_x + b, center_y))
                 painter.drawLine(QPointF(center_x, center_y + a), QPointF(center_x, center_y + b))
 
+        for point, name, color, target in names:
+            rect = labels.draw(point, name, color)
+            if target is not None and rect is not None:
+                self.label_hits.append((rect, target))
         painter.setPen(QColor("#a4b3d8"))
         painter.drawText(QRect(0, height - 29, width - 11, 24),
                          Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
-                         "Stellarium · OpenNGC · ICRS")
+                         footer)

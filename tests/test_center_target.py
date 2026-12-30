@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 from astropy.coordinates import SkyCoord
 
-from astroweave.indi import Cancelled, EquipmentError
+from astroweave.indi import Cancelled, EquipmentError, IndiClient
 from astroweave.observing import center_target, expand_target, required_roles, run_steps
 
 
@@ -26,6 +26,19 @@ class CenterTargetTests(unittest.TestCase):
     def run_center(self, *centers):
         self.center_and_scale.side_effect = [(s, 1, 1) for s in centers]
         return center_target(self.client, self.step, self.rig, self.cancel, Mock())
+
+    def test_goto_confirmation_uses_actual_angular_distance(self):
+        mount = IndiClient("localhost", 1, self.cancel)
+        mount.property = Mock(return_value=SimpleNamespace(state="Idle"))
+        mount.select = Mock()
+        mount.command = Mock()
+        for declination, expected in ((89, True), (-89, True), (0, False)):
+            with self.subTest(dec=declination):
+                mount.slew("mount", 359.9, declination)
+                target = mount.command.call_args.args[2]
+                measured = SimpleNamespace(values={"RA": (target["RA"] + .1) % 24, "DEC": target["DEC"]})
+                confirm = mount.command.call_args.kwargs["confirm"]
+                self.assertEqual(confirm(measured), expected)
 
     def test_wrap_and_verify_independently(self):
         result = self.run_center(SkyCoord(359.8, 72., unit="deg"), self.target)

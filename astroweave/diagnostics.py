@@ -26,6 +26,7 @@ def diagnose(config):
         from .indi import EquipmentError, IndiClient
         from .phd2 import launch_options, request
         from .session import hardware_lock
+        from .usb_camera import available as usb_available, is_usb, request as usb_request
     except ImportError as error:
         add("运行依赖", "error", str(error))
         return checks
@@ -42,6 +43,18 @@ def diagnose(config):
         add("设备操作", "warning", str(error))
     else:
         add("设备操作", "ok", "当前无 AstroWeave 操作占用")
+    usb_names = []
+    if usb_available():
+        try:
+            usb_names = usb_request("scan", Event())["names"]
+            message = "、".join(usb_names) or "未发现尼康 USB 相机。插入相机并打开电源后可运行 scan"
+            selected = settings.value("connection/camera", "", type=str)
+            missing_usb = is_usb(selected) and selected not in usb_names
+            if missing_usb:
+                message += f"。未发现已选机身 {selected}"
+            add("Windows USB", "warning" if missing_usb else "ok", message)
+        except (EquipmentError, OSError) as error:
+            add("Windows USB", "warning", str(error))
     try:
         host, port = server_address(settings)
         if not 1 <= port <= 65535:
@@ -60,7 +73,9 @@ def diagnose(config):
         with IndiClient(host, port, Event(), connect_timeout=.6) as client:
             devices = client.discover_equipment(.65)
     except ConnectionRefusedError:
-        if host in LOCAL_HOSTS and os.name == "nt":
+        if host in LOCAL_HOSTS and usb_names:
+            add("INDI", "ok", "未启动本机 INDI，直连 USB 相机无需此服务")
+        elif host in LOCAL_HOSTS and os.name == "nt":
             add("INDI", "warning", f"{endpoint} 连接被拒绝。{WINDOWS_INDI_HINT}，或运行 astrow server 设置")
         elif host in LOCAL_HOSTS and drivers and program("indiserver"):
             add("INDI", "warning", f"{endpoint} 本机服务尚未启动，输入 scan 可按需启动")
@@ -77,7 +92,7 @@ def diagnose(config):
             add("INDI", "ok", f"{endpoint} 已响应，发现 {len(devices)} 个设备")
             for role in ("camera", "mount", "focus", "frame", "filter", "flat"):
                 name = settings.value(f"connection/{role}", "", type=str)
-                if name:
+                if name and not is_usb(name):
                     device = devices.get(name)
                     status = "已连接" if device and device.connected else "已发现，等待连接" if device else "未发现"
                     add(role, "ok" if device and device.connected else "warning", f"{name} · {status}")
@@ -97,9 +112,49 @@ def diagnose(config):
     return checks
 
 
-def print_checks(checks):
+def check_usb_camera(cancel=None, *, locked=False):
+    """Read-only test for support reports. Do not load the user's profile or expose identifiers."""
+    from contextlib import nullcontext
+    from .indi import Cancelled, EquipmentError
+    from .session import hardware_lock
+    from .usb_camera import CameraLink, available, missing_camera, request as usb_request
+
+    checks = []
+
+    def add(name, state, detail):
+        checks.append({"name": name, "state": state, "detail": detail})
+
+    if not available():
+        add("Windows USB", "error", "此检查适用于 Windows 直连相机。Linux 请使用 scan 检查 INDI 相机驱动")
+        return checks
+    cancel = cancel or Event()
+    try:
+        with nullcontext() if locked else hardware_lock():
+            scan = usb_request("scan", cancel)
+            names = scan["names"]
+            if not names:
+                add("Windows USB", "error", missing_camera(scan.get("products")))
+                return checks
+            add("便携设备服务", "ok", f"识别到 {len(names)} 台尼康 USB 设备")
+            if len(names) > 1:
+                add("相机通信", "warning", "发现多台机身，请在设备页按完整名称选择。单机检查时只连接一台相机")
+                return checks
+            link = CameraLink(None, names, cancel)
+            link.connect_device(names[0], camera=True)
+            times = link.times[names[0]]
+            add("相机通信", "ok", f"读到 {len(times)} 个快门档位，{min(times):.8g}–{max(times):.8g} s，未触发快门")
+    except Cancelled:
+        raise
+    except EquipmentError as error:
+        add("相机通信" if checks else "Windows USB", "error", str(error))
+    except OSError as error:
+        add("Windows USB", "error", f"无法启动 USB 组件，请完整解压软件。系统错误 {error.errno}")
+    return checks
+
+
+def print_checks(checks, title="AstroWeave 启动自检"):
     labels = {"ok": "通过", "warning": "提示", "error": "异常"}
-    print("AstroWeave 启动自检")
+    print(title)
     for check in checks:
         print(f"  [{labels[check['state']]}] {check['name']} · {check['detail']}")
     pending = sum(check["state"] != "ok" for check in checks)

@@ -4,6 +4,7 @@ from base64 import b64decode
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime
+from os import fstat
 from pathlib import Path, PurePosixPath
 from queue import Empty
 from struct import unpack_from
@@ -18,6 +19,7 @@ from PyQt6.QtGui import QImage
 from .exposure import bayer_rgb
 from .indi import Cancelled, EquipmentError, IndiClient, MAX_BLOB, check_cancel
 from .observing import camera_bayer
+from .usb_camera import is_usb
 
 
 @dataclass(frozen=True)
@@ -40,7 +42,7 @@ def video_image(extension, data, width, height, pattern):
     elif extension != ".stream":
         return QImage()
     count = width * height
-    if count <= 0 or len(data) not in (count, 2 * count, 3 * count):
+    if min(width, height) <= 0 or len(data) not in (count, 2 * count, 3 * count):
         return QImage()
     if len(data) == 3 * count:
         pixels = np.frombuffer(data, dtype=np.uint8).reshape(height, width, 3)
@@ -77,10 +79,15 @@ def video_stream(client, name):
             return None
         if current.state == "Alert":
             raise EquipmentError(current.message or "相机驱动无法启动视频预览")
-        return True if current.values.get("STREAM_ON") == "On" else None
+        return current.revision if current.values.get("STREAM_ON") == "On" else None
 
     try:
-        client.wait(ready, 10, "启动视频预览")
+        started = client.wait(ready, 10, "启动视频预览")
+        # A final frame from the previous stream can arrive during startup.
+        # Keep a new frame delivered in the same packet as the acknowledgement.
+        key = name, "CCD1"
+        if key in client.images and client.images[key][0] <= started:
+            client.images.pop(key)
         yield
     finally:
         cancel, client.cancel = client.cancel, Event()
@@ -124,8 +131,20 @@ def configure_video(client, name, exposure, gain):
         client.set_camera_control(name, "GAIN", gain)
 
 
+def _latest_adjustment(adjustments, current):
+    if adjustments is not None:
+        try:
+            while not isinstance(current, VideoRecording):
+                current = adjustments.get_nowait()
+        except Empty:
+            pass
+    return current
+
+
 def preview_video(rig, exposure, cancel, progress, image_ready, *, gain=-1, adjustments=None):
     name = rig["names"]["camera"]
+    if is_usb(name):
+        raise EquipmentError("Windows USB 直连暂不支持视频，请使用单张预览或支持视频的 INDI 驱动")
     if not name:
         raise EquipmentError("请先在「设备」中选择并连接相机")
     recording = None
@@ -135,6 +154,7 @@ def preview_video(rig, exposure, cancel, progress, image_ready, *, gain=-1, adju
         stream = client.property(name, "CCD_VIDEO_STREAM")
         if not {"STREAM_ON", "STREAM_OFF"} <= stream.values.keys():
             raise EquipmentError("当前相机驱动没有提供标准 INDI 视频预览")
+        client.check_camera_idle(name)
         record = client.vectors.get((name, "RECORD_STREAM"))
         if record and record.values.get("RECORD_OFF") != "On":
             raise EquipmentError("相机正在录制")
@@ -148,15 +168,7 @@ def preview_video(rig, exposure, cancel, progress, image_ready, *, gain=-1, adju
 
                     def activity():
                         nonlocal deadline, receiving
-                        requested = (exposure, gain)
-                        if adjustments is not None:
-                            try:
-                                while True:
-                                    requested = adjustments.get_nowait()
-                                    if isinstance(requested, VideoRecording):
-                                        return requested
-                            except Empty:
-                                pass
+                        requested = _latest_adjustment(adjustments, (exposure, gain))
                         if requested != (exposure, gain):
                             return requested
                         if next_image():
@@ -169,6 +181,13 @@ def preview_video(rig, exposure, cancel, progress, image_ready, *, gain=-1, adju
                         return None
 
                     updated = client.wait(activity, float("inf"), "等待视频预览或参数调整")
+                # Some INDI drivers acknowledge STREAM_OFF while their worker
+                # is still finishing a frame. Restarting immediately can leave
+                # that worker on the old stream. Allow one previous frame plus
+                # scheduling time, bounded and interruptible for long exposures.
+                if cancel.wait(min(1., max(.1, exposure + .05))):
+                    break
+                updated = _latest_adjustment(adjustments, updated)
                 if isinstance(updated, VideoRecording):
                     recording = updated
                     break
@@ -182,8 +201,26 @@ def preview_video(rig, exposure, cancel, progress, image_ready, *, gain=-1, adju
     return "已停止预览"
 
 
+def confirmed_ser_frames(path):
+    """Only report success when the header and all advertised pixels are present."""
+    with path.open("rb") as recorded:
+        header = recorded.read(178)
+        size = fstat(recorded.fileno()).st_size
+    if len(header) != 178 or header[:14].rstrip(b"\0") not in (b"LUCAM-RECORDER", b"INDI-RECORDER"):
+        return 0
+    color, _, width, height, bits, frames = unpack_from("<6I", header, 18)
+    if not width or not height or not 1 <= bits <= 16:
+        return 0
+    channels = 3 if color in (100, 101) else 1  # RGB or BGR, including 16-bit channels
+    pixels = frames * width * height * channels * ((bits + 7) // 8)
+    # A timestamp trailer is optional.
+    return frames if size >= 178 + pixels else 0
+
+
 def record_ser(rig, directory, exposure, duration, cancel, progress, image_ready=None, *, gain=-1):
     name = rig["names"]["camera"]
+    if is_usb(name):
+        raise EquipmentError("Windows USB 直连暂不支持视频录制，请使用支持视频的 INDI 驱动")
     if not name:
         raise EquipmentError("请先在「设备」中选择并连接相机")
     path = PurePosixPath(directory)
@@ -205,6 +242,7 @@ def record_ser(rig, directory, exposure, duration, cancel, progress, image_ready
             raise EquipmentError("当前相机驱动没有提供 INDI 视频录制功能")
         if "RECORD_DURATION_ON" not in record.values:
             raise EquipmentError("当前相机驱动不支持定时视频录制")
+        client.check_camera_idle(name)
         if record.values.get("RECORD_OFF") != "On" or record.state == "Busy":
             raise EquipmentError("相机已经在录制")
         client.select(name, "CCD_STREAM_RECORDER", "SER")
@@ -222,16 +260,13 @@ def record_ser(rig, directory, exposure, duration, cancel, progress, image_ready
     finalize = Event()
     for _ in range(24):
         try:
-            with Path(destination).open("rb") as recorded:
-                header = recorded.read(178)
+            frames = confirmed_ser_frames(Path(destination))
         except FileNotFoundError:
-            header = b""
-        if len(header) == 178 and header[:14].rstrip(b"\0") in (b"LUCAM-RECORDER", b"INDI-RECORDER"):
-            frames = unpack_from("<I", header, 38)[0]
-            if frames:
-                return f"已保存 {frames} 帧 · {destination}"
+            frames = 0
+        if frames:
+            return f"已保存 {frames} 帧 · {destination}"
         finalize.wait(.125)
-    raise EquipmentError(f"未能确认 SER 中有已保存的视频帧 · {destination}")
+    raise EquipmentError(f"未能确认 SER 文件完整，请检查磁盘空间及录制状态 · {destination}")
 
 
 def record_frames(client, name, duration, exposure, destination, record, cancel, progress, preview):

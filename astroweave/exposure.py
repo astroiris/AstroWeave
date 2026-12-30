@@ -3,12 +3,16 @@
 from dataclasses import dataclass, field
 from datetime import datetime
 from io import BytesIO
+import os
 from pathlib import Path
+from shutil import disk_usage
 import re
 from string import Formatter
+import warnings
 
 import numpy as np
 from astropy.io import fits
+from astropy.utils.exceptions import AstropyUserWarning
 from astropy.wcs import WCS
 import tifffile
 
@@ -81,6 +85,8 @@ class CameraFrame:
     wcs: WCS | None = None
     bayer: str = ""
     notice: str = ""
+    wheel_slot: int | None = None
+    wheel_filter: str = ""
 
     def channels_at(self, x, y):
         if self.pixels.ndim == 3:
@@ -106,21 +112,34 @@ def celestial_wcs(header):
     if not str(header.get("CTYPE1", "")).upper().startswith(("RA--", "DEC-")):
         return None
     try:
-        wcs = WCS(header).celestial
+        # The third FITS axis is a color or singleton plane. SIP applies
+        # only to the two detector axes, even on RGB image cubes.
+        wcs = WCS(header, naxis=2).celestial
         return wcs if wcs.has_celestial else None
-    except ValueError:
+    except (KeyError, ValueError):
         return None
 
 
 def decode_frame(payload, stretch="自动", *, bayer="", debayer=True):
-    with fits.open(BytesIO(payload), memmap=False) as hdus:
-        for hdu in hdus:
-            if hdu.is_image and hdu.header.get("NAXIS") in (2, 3) and hdu.data is not None:
-                pixels = np.asarray(hdu.data)
-                header = hdu.header.copy()
-                break
-        else:
-            raise ValueError("FITS 图像中没有可显示的图像数据")
+    # Validate on-disk checksums before Astropy scales unsigned camera pixels.
+    # Cameras without CHECKSUM/DATASUM remain supported.
+    try:
+        with warnings.catch_warnings():
+            warnings.filterwarnings("error", message="File may have been truncated", category=AstropyUserWarning)
+            warnings.filterwarnings("error", message="(Checksum|Datasum) verification failed",
+                                    category=AstropyUserWarning)
+            with fits.open(BytesIO(payload), memmap=False, checksum=True) as hdus:
+                for hdu in hdus:
+                    if hdu.is_image and hdu.header.get("NAXIS") in (2, 3) and hdu.data is not None:
+                        pixels = np.asarray(hdu.data)
+                        header = hdu.header.copy()
+                        break
+                else:
+                    raise ValueError("FITS 图像中没有可显示的图像数据")
+    except AstropyUserWarning as error:
+        raise ValueError(f"FITS 数据不完整或校验失败 · {error}") from error
+    except (KeyError, IndexError, TypeError, OverflowError) as error:
+        raise ValueError(f"无法读取 FITS 头或像素格式 · {error}") from error
     if pixels.ndim == 3 and pixels.shape[0] == 1:
         pixels = pixels[0]
     return prepare_frame(pixels, stretch, header, bayer=bayer, debayer=debayer)
@@ -147,7 +166,7 @@ def prepare_frame(pixels, stretch="自动", header=None, *, bayer="", debayer=Tr
     minimum, maximum = float(np.min(finite)), float(np.max(finite))
     low, high = (minimum, maximum) if stretch == "线性" else np.percentile(finite, (1, 99.8))
     digital = np.iinfo(pixels.dtype) if pixels.dtype.kind in "ui" else None
-    notice = ""
+    notice = "相机返回 JPEG，像素已在机身处理" if header.get("SRCFMT") in ("JPG", "JPEG") else ""
     if digital and np.count_nonzero(finite >= digital.max * .99) >= finite.size * .99:
         notice = "画面接近全幅饱和，请缩短曝光或降低增益"
     if high <= low:
@@ -180,14 +199,27 @@ def prepare_frame(pixels, stretch="自动", header=None, *, bayer="", debayer=Tr
     return CameraFrame(pixels, shown, bins, stats, bitpix, header, celestial_wcs(header), pattern, notice)
 
 
-def save_frame(payload, frame, options, exposure, filter_name, index):
+def available_space(directory):
+    path = Path(directory)
+    parent = next((p for p in (path, *path.parents) if p.exists()), None)
+    if parent is None or not parent.is_dir() or not os.access(parent, os.W_OK | os.X_OK):
+        raise ValueError(f"无法写入图像保存目录 · {directory}")
+    return disk_usage(parent).free
+
+
+def output_path(options, exposure, filter_name, index):
     directory = Path(options["directory"]).expanduser().resolve()
     relative = filename_preview({**options, **exposure}, filter_name, datetime.now(), index)
     destination = directory / relative
     parent = destination.parent.resolve()
     if not parent.is_relative_to(directory):
         raise ValueError("输出目录越出了拍摄保存目录")
-    parent.mkdir(parents=True, exist_ok=True)
+    return destination
+
+
+def save_frame(payload, frame, options, exposure, filter_name, index):
+    destination = output_path(options, exposure, filter_name, index)
+    destination.parent.mkdir(parents=True, exist_ok=True)
     for attempt in range(10000):
         path = destination if not attempt else destination.with_stem(f"{destination.stem}_{attempt+1:04d}")
         try:

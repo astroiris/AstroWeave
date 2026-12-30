@@ -216,6 +216,32 @@ class GuideFeedbackTests(unittest.TestCase):
         self.assertFalse(self.guide.frame_notice(self.guide.wait_ready()))
         self.guide.write_parameter.assert_not_called()
         self.assertFalse(self.guide.samples)
+        self.guide.progress.assert_called_once()
+        self.assertIn("饱和", self.guide.progress.call_args.args[0])
+        for _ in range(24):
+            self.step(.1, .1, 8)
+        self.guide.write_parameter.assert_called_once_with("exposure", 2500)
+
+    def test_interrupted_or_invalid_guide_steps_do_not_report_persistent_saturation(self):
+        self.step(.1, .1, ErrorCode=1)
+        self.step(.1, .1, ErrorCode=1)
+        self.step(.1, .1, ErrorCode=True)
+        self.assertEqual(self.guide.good, 0)
+        self.step(.1, .1, ErrorCode=1)
+        self.guide.progress.assert_not_called()
+
+    def test_intermittent_saturation_does_not_flood_the_observation_log(self):
+        for _ in range(12):
+            for _ in range(3):
+                self.step(.1, .1, ErrorCode=1)
+            self.step(.1, .1)
+            self.guide.event({"Event": "SettleDone", "Status": 0})
+        self.guide.progress.assert_called_once()
+        self.now += 300
+        for _ in range(3):
+            self.step(.1, .1, ErrorCode=1)
+        self.assertEqual(self.guide.progress.call_count, 2)
+        self.guide.write_parameter.assert_not_called()
 
     def test_slow_real_cadence_is_learned_and_socket_backlog_cannot_open_shutter(self):
         for frame in range(1, 7):
@@ -291,6 +317,27 @@ class GuideFeedbackTests(unittest.TestCase):
         with self.assertRaisesRegex(EquipmentError, "已结束"):
             self.guide.wait_ready()
         self.guide.write_parameter.assert_not_called()
+
+    def test_rapid_recovery_needs_measured_stability_but_dither_does_not_wait_twice(self):
+        self.guide.recovery_seconds = 3
+        self.guide.event({"Event": "StarLost"})
+        self.guide.event({"Event": "AppState", "State": "Guiding"})
+        for _ in range(5):
+            self.step(.1, .1, seconds=.2)
+        self.assertTrue(self.guide.recovering)
+        self.step(2., 2., seconds=.2)
+        for _ in range(3):
+            self.step(.1, .1, seconds=1.)
+        self.assertTrue(self.guide.recovering)
+        self.step(.1, .1, seconds=1., Frame=20)
+        self.assertFalse(self.guide.recovering)
+        self.guide.event({"Event": "SettleBegin"})
+        self.now += 30
+        self.guide.event({"Event": "SettleDone", "Status": 0})
+        for frame in range(60, 63):
+            self.step(.1, .1, Frame=frame, seconds=.2)
+        self.assertFalse(self.guide.recovering)
+        self.assertFalse(self.guide.frame_notice(self.guide.wait_ready()))
 
     def test_loss_in_frame_and_settling_require_three_fresh_samples(self):
         for _ in range(3):

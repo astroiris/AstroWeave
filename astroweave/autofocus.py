@@ -5,10 +5,9 @@ from math import ceil, floor, isfinite
 from statistics import median
 from time import time
 
-from .exposure import decode_frame
 from .focus_stars import field_fwhm
-from .indi import EquipmentError, IndiClient, check_cancel
-from .observing import camera_bayer, prepare_camera
+from .indi import EquipmentError, ImageTransferError, IndiClient, check_cancel
+from .observing import camera_bayer, capture_frame, prepare_camera
 
 
 class FocusQualityError(EquipmentError):
@@ -147,19 +146,25 @@ class FocusSearch:
         raise FocusQualityError("焦点复核不一致，请检查空程、打滑、云层或视宁度")
 
 
-def autofocus(rig, options, cancel, progress, preview, backlash, *, client=None, deadline=None):
+def autofocus(rig, options, cancel, progress, preview, backlash, *, client=None, deadline=None, sky=None):
+    from .usb_camera import observing_link
+
     camera, focus = (rig["names"][key] for key in ("camera", "focus"))
 
     def remaining():
         return float("inf") if deadline is None else deadline - time()
 
-    with (nullcontext(client) if client is not None else IndiClient(rig["host"], rig["port"], cancel)) as client:
+    with (nullcontext(client) if client is not None else
+          observing_link(rig, {"camera", "focus"}, cancel, IndiClient)) as client:
         for name in (camera, focus):
             if not name or not client.equipment(name).connected:
                 raise EquipmentError("请先连接拍摄相机和电调焦")
         client.discover_equipment(.35)
         vector = focus_position(client, focus)
-        start = round(float(vector.values[FOCUS_AXIS]))
+        try:
+            start = round(float(vector.values[FOCUS_AXIS]))
+        except (KeyError, ValueError, OverflowError) as error:
+            raise EquipmentError("驱动未返回有效的电调焦起始位置") from error
         low, high = vector.bounds[FOCUS_AXIS]
         travel = client.vectors.get((focus, "FOCUS_MAX"))
         if travel and float(travel.values.get("FOCUS_MAX_VALUE", 0)) > 0:
@@ -188,8 +193,11 @@ def autofocus(rig, options, cancel, progress, preview, backlash, *, client=None,
                 if allowance <= 0:
                     raise EquipmentError("目标观测窗口剩余时间不足，已停止自动对焦")
                 progress(f"位置 {position} 步 · 正在曝光并测量全场星点")
-                data = client.take_exposure(camera, options["exposure"], min(rig["camera_timeout"], allowance))
-                frame = decode_frame(data, rig["preview_stretch"], bayer=pattern, debayer=debayer)
+                step = {"kind": "refocus", "deadline": deadline} if deadline is not None else {}
+                if sky is not None:
+                    step["sky"] = sky
+                _, frame = capture_frame(client, camera, options["exposure"], rig, step, cancel, progress,
+                                         bayer=pattern, debayer=debayer)
                 width, count = field_fwhm(frame, cancel)
                 preview(frame, position, width, count)
                 if count >= min_stars:
@@ -219,7 +227,7 @@ def autofocus(rig, options, cancel, progress, preview, backlash, *, client=None,
                              position, sample, progress, backlash)
         try:
             return search.run()
-        except FocusQualityError as error:
+        except (FocusQualityError, ImageTransferError) as error:
             check_cancel(cancel)
             search.approach(start, repeat=search.current != start)
             raise EquipmentError(f"{error} · 电调焦位于起始位置 {start} 步") from error

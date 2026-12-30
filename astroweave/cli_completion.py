@@ -9,8 +9,8 @@ import shlex
 from .cli import split_command
 
 
-FILE_OPTIONS = {"--config", "--output", "--index", "--log"}
-FILE_COMMANDS = {"solve", "sync", "polar", "output", "load", "run", "check", "show", "report"}
+FILE_OPTIONS = {"--config", "--output", "--index", "--log", "--targets-file"}
+FILE_COMMANDS = {"solve", "sync", "polar", "output", "load", "run", "check", "show", "report", "import"}
 
 
 def file_matches(text):
@@ -67,6 +67,10 @@ def completion_choices(root, line_before_text, text):
         else:
             position.append(word)
     if option is not None:
+        if "--driver" in option.option_strings:
+            from .components import DRIVERS
+
+            return sorted(d.key + " " for d in DRIVERS if not d.tool and d.key.startswith(text))
         if option.choices:
             return [str(value) + " " for value in option.choices if str(value).startswith(text)]
         if FILE_OPTIONS.intersection(option.option_strings):

@@ -13,8 +13,10 @@ from PyQt6.QtNetwork import QAbstractSocket, QTcpSocket
 from PyQt6.QtWidgets import QFrame, QGridLayout, QWidget
 
 from .connections import server_address
+from .earth_orientation import offline_iers
 from .indi import EquipmentError, IndiClient
 from .plates import center_and_scale
+from .site import site_number
 from .ui import ACCENT, MUTED, button, column, label, panel, row
 
 
@@ -115,7 +117,7 @@ class MountPanel(QFrame):
             self.endpoint = endpoint
             self.socket.abort()
             self.reader = None
-        if selected and self.socket.state() == QAbstractSocket.SocketState.UnconnectedState:
+        if selected and 1 <= endpoint[1] <= 65535 and self.socket.state() == QAbstractSocket.SocketState.UnconnectedState:
             self.socket.connectToHost(*endpoint[:2])
         self.refresh()
 
@@ -180,7 +182,10 @@ class MountPanel(QFrame):
 
     def longitude(self):
         if self.settings.contains("site/longitude"):
-            return self.settings.value("site/longitude", 0.0, type=float)
+            try:
+                return site_number(self.settings, "longitude")
+            except ValueError:
+                return None
         location = self.vector("GEOGRAPHIC_COORD")
         if location and location.state == "Ok":
             try:
@@ -243,10 +248,11 @@ class MountPanel(QFrame):
                 now = Time.now()
                 utc = now.to_datetime()
                 hours = utc.hour + utc.minute / 60 + utc.second / 3600
-                with iers.conf.set_temp("auto_download", False):
+                with offline_iers():
                     try:
                         sidereal = now.sidereal_time("mean", longitude="greenwich")
-                    except iers.IERSRangeError:
+                    except (iers.IERSRangeError, OSError, ValueError):
+                        # Keep the clock and desktop usable if the local table cannot be read.
                         now.delta_ut1_utc = 0
                         sidereal = now.sidereal_time("mean", longitude="greenwich")
                 self.sidereal.setText(f"当地恒星时 {hms(sidereal.hour + longitude / 15)}")

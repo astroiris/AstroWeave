@@ -6,9 +6,9 @@ from math import atan2, degrees
 from astropy import units as u
 from astropy.coordinates import AltAz, EarthLocation, SkyCoord
 from astropy.time import Time
-from astropy.utils import iers
 import numpy as np
 
+from .earth_orientation import offline_iers
 from .plates import center_and_scale
 
 
@@ -45,7 +45,7 @@ def polar_error(samples, site):
     location = EarthLocation.from_geodetic(site["longitude"] * u.deg, site["latitude"] * u.deg,
                                            site["elevation"] * u.m)
     vectors = []
-    with iers.conf.set_temp("auto_download", False):
+    with offline_iers():
         for center, time in samples:
             position = center.transform_to(AltAz(obstime=time, location=location))
             vectors.append(position.cartesian.xyz.value)

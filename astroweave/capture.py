@@ -1,5 +1,3 @@
-import re
-
 from PyQt6.QtCore import QSignalBlocker, QTimer, Qt, pyqtSignal
 from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import (
@@ -7,7 +5,9 @@ from PyQt6.QtWidgets import (
 )
 
 from .autofocus import autofocus
+from .catalogues import GROUPS, SIZE_OPTIONS, apparent_size
 from .connections import ConnectionModel
+from .usb_camera import is_usb
 from .coordinate_target import CoordinateDialog
 from .devices import DeviceWorkspace
 from .imaging import ImagingPage
@@ -16,8 +16,8 @@ from .options import OptionsPage
 from .session import Session
 from .site import horizontal, site_settings
 from .survey import SurveyPage
-from .sky import REFERENCE_PLANES, STAR_NAMES, SkyAtlas, coordinates
-from .ui import ACCENT, MUTED, button, column, icon, label, navigation_button, panel, row
+from .sky import REFERENCE_PLANES, STAR_NAMES, SkyAtlas, catalogue, coordinates, object_key
+from .ui import ACCENT, MUTED, ComboBox, button, column, icon, label, navigation_button, panel, row
 
 
 class CapturePage(QWidget):
@@ -62,6 +62,10 @@ class CapturePage(QWidget):
         self.devices.preview_requested.connect(self.open_snapshot)
         self.options.presets.saved.connect(self.device_saved)
         self.atlas_page.target_chosen.connect(self.use_target)
+        self.atlas_page.add_plan.clicked.connect(self.collect_target)
+        self.atlas_page.view_plan.clicked.connect(self.open_plan)
+        self.atlas_page.manage_catalogues.clicked.connect(self.options.open_catalogues)
+        self.imaging.sequence.draft_changed.connect(self.atlas_page.plan_count)
         self.atlas_page.goto_started.connect(self.invalidate_pointing)
         self.imaging.sequence.mount_motion_requested.connect(self.invalidate_pointing)
         self.imaging.sequence.site_requested.connect(self.open_site_settings)
@@ -95,10 +99,10 @@ class CapturePage(QWidget):
         self.options.tabs.setCurrentIndex(0)
         self.navigation.button(3).setChecked(True)
 
-    def open_site_settings(self):
+    def open_site_settings(self, message):
         self.options.tabs.setCurrentIndex(2)
         self.navigation.button(3).setChecked(True)
-        self.options.site.status.setText("请保存观测地点的经纬度，然后返回拍摄计划")
+        self.options.site.status.setText(message)
 
     def open_driver_settings(self):
         self.options.tabs.setCurrentWidget(self.options.tabs.widget(5))
@@ -145,9 +149,19 @@ class CapturePage(QWidget):
         if self.imaging.snapshot.use_camera(camera):
             self.imaging.video.gain.setValue(-1)
         exposure, gain, streaming = self.connections.camera_limits.get(camera, (None, None, None))
-        if (exposure, gain) != self.imaging.snapshot.capture_limits:
-            self.imaging.snapshot.set_camera_limits(exposure, gain)
+        device = self.connections.equipment.get(camera)
+        times = device.exposure_times if device and device.connected else ()
+        snapshot = self.imaging.snapshot
+        if (exposure, gain) != snapshot.capture_limits or times != snapshot.controls["exposure"].times:
+            snapshot.set_camera_limits(exposure, gain, times)
         self.imaging.video.set_camera_limits(streaming, gain)
+        tabs = self.imaging.tabs
+        video_tab = tabs.indexOf(self.imaging.video_tab)
+        direct = is_usb(camera)
+        if direct and tabs.currentIndex() == video_tab:
+            tabs.setCurrentIndex(0)
+        tabs.setTabEnabled(video_tab, not direct)
+        tabs.setTabToolTip(video_tab, "Windows USB 直连暂不支持视频" if direct else "")
         wheel = self.connections.equipment.get(self.connections.selections["filter"])
         slots = wheel.filter_slots if wheel and wheel.connected and self.connections.in_use("filter") else ()
         if slots != self.imaging.snapshot.driver_slots:
@@ -172,7 +186,23 @@ class CapturePage(QWidget):
 
     def use_target(self, target):
         self.imaging.use_target(target)
+        self.imaging.tabs.setCurrentIndex(0)
         self.navigation.button(2).setChecked(True)
+
+    def collect_target(self):
+        page = self.atlas_page
+        if not page.selected_target:
+            return
+        try:
+            added = self.imaging.sequence.add_target(page.selected_target)
+        except ValueError as error:
+            page.goto_status.setText(str(error))
+            return
+        page.goto_status.setText("已加入观测列表，可以继续选目标" if added else "该位置已在观测列表中")
+
+    def open_plan(self):
+        self.navigation.button(2).setChecked(True)
+        self.imaging.open_plan()
 
 
 class SkyPage(QWidget):
@@ -187,14 +217,17 @@ class SkyPage(QWidget):
         self.coordinate_mode = False
         self.coordinate_dialog = None
         self.goto_running = False
-        self.targets = {alias.casefold(): target for alias, target in self.atlas.targets.items()}
 
         layout = column(self, (18, 16, 18, 16), 12)
         heading = row(spacing=8)
         heading.addWidget(label("星图", 25, weight=QFont.Weight.Bold))
         heading.addStretch()
-        catalogue = label("Stellarium · OpenNGC", 11, MUTED)
-        heading.addWidget(catalogue)
+        self.credit = label("", 11, MUTED)
+        heading.addWidget(self.credit)
+        self.manage_catalogues = button("扩展星表…")
+        heading.addWidget(self.manage_catalogues)
+        self.view_plan = button("观测列表…")
+        heading.addWidget(self.view_plan)
         layout.addLayout(heading)
 
         workspace = row(spacing=10)
@@ -204,10 +237,26 @@ class SkyPage(QWidget):
         search_layout.addWidget(label("目标搜索", 15, weight=QFont.Weight.DemiBold))
         self.query = QLineEdit()
         self.query.setAccessibleName("搜索星图")
-        self.query.setPlaceholderText("目标名称、M / NGC / HIP 编号")
+        self.query.setPlaceholderText("M / NGC / IC / Sh2 / Gaia")
         self.query.setClearButtonEnabled(True)
         self.query.returnPressed.connect(self.find_target)
+        self.query.textEdited.connect(self.query_edited)
         search_layout.addWidget(self.query)
+        filters = row(spacing=5)
+        self.group = ComboBox()
+        self.group.setAccessibleName("深空天体类型")
+        self.group.addItem("全部类型", "")
+        for group in GROUPS:
+            self.group.addItem(group, group)
+        self.size_limit = ComboBox()
+        self.size_limit.setAccessibleName("最小角尺寸")
+        self.size_limit.setToolTip("按星表记录的角尺寸筛选。尺寸缺失时只在「不限大小」中列出，1° = 60′")
+        for name, size in SIZE_OPTIONS:
+            self.size_limit.addItem(name, size)
+        for combo in (self.group, self.size_limit):
+            combo.currentIndexChanged.connect(self.find_target)
+            filters.addWidget(combo, 1)
+        search_layout.addLayout(filters)
         submit = button("搜索", "search", "primary")
         submit.clicked.connect(self.find_target)
         search_layout.addWidget(submit)
@@ -219,12 +268,18 @@ class SkyPage(QWidget):
         search_layout.addWidget(self.hint)
         self.results = QListWidget()
         self.results.setObjectName("atlasResults")
+        self.results.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.results.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.results.setAccessibleName("星图搜索结果")
         self.results.currentItemChanged.connect(self.show_target)
         search_layout.addWidget(self.results, 1)
         self.use_target = button("用于拍摄")
         self.use_target.clicked.connect(self.send_target)
-        search_layout.addWidget(self.use_target)
+        add = row(spacing=6)
+        add.addWidget(self.use_target)
+        self.add_plan = button("加入观测列表")
+        add.addWidget(self.add_plan)
+        search_layout.addLayout(add)
         self.center_after_goto = QCheckBox("GoTo 后自动居中")
         self.center_after_goto.setChecked(settings.value("devices/mount/goto_center", False, type=bool))
         self.center_after_goto.setToolTip("用主相机拍摄并解算星点，复拍确认目标位于画面中心。")
@@ -290,6 +345,10 @@ class SkyPage(QWidget):
         site_refresh.start()
 
     def apply_settings(self):
+        if self.atlas.library is not catalogue():
+            self.atlas.reload_catalogue()
+            self.find_target()
+        self.credit.setText("Stellarium · OpenNGC" + (" · Gaia DR3" if self.atlas.library.gaia else ""))
         self.atlas.reference_planes = tuple(key for key, _, _ in REFERENCE_PLANES
                                             if self.settings.value("atlas/" + key, False, type=bool))
         self.atlas.show_grid = self.settings.value("atlas/grid", True, type=bool)
@@ -307,26 +366,38 @@ class SkyPage(QWidget):
         for control in self.atlas_tools:
             control.setVisible(index == 0)
 
+    def query_edited(self, text):
+        # A stale GoTo must not stay enabled while entering a different name.
+        if not text.strip():
+            self.find_target()
+            return
+        self.populate_results([])
+        self.hint.setText("按回车或点击搜索")
+
     def find_target(self):
-        name = " ".join(self.query.text().strip().casefold().split())
-        catalogue = re.fullmatch(r"(ngc|ic|m)\s*(\d+)([a-z]?)", name)
-        if catalogue:
-            prefix, number, component = catalogue.groups()
-            name = f"{prefix} {int(number)}{component}"
-        elif name.startswith("hip"):
-            name = f"hip {name[3:].strip()}"
-        elif name.isdecimal():
-            name = f"hip {name}"
-        if not name:
+        name = self.query.text().strip()
+        library = self.atlas.library
+        group, size = self.group.currentData(), self.size_limit.currentData()
+        matches = library.browse(group, size) if group or size else None
+        self.atlas.filter_deep(matches)
+        if not name and matches is None:
             self.show_default_targets()
             return
-
-        aliases = ((alias, target) for alias, target in self.targets.items() if name in alias)
-        matches = sorted(aliases, key=lambda pair: (pair[0] != name, not pair[0].startswith(name), len(pair[0]), pair[0]))
-        unique = list(dict.fromkeys(target for _, target in matches))
-        self.populate_results(unique[:100])
-        self.hint.setText("前 100 个结果" if len(unique) > 100 else f"{len(unique)} 个结果")
-        if unique:
+        unique = library.search(name) if name else matches
+        exact = library.exact(name) if name else None
+        has_match = bool(unique)
+        if name and matches is not None:
+            unique = [target for target in unique if target in self.atlas.filtered]
+        # A size or category filter can match thousands of objects. Allow
+        # browsing the entire list without sending the mount to its first row.
+        self.populate_results(unique if matches is not None else unique[:100])
+        self.hint.setText(f"{len(unique)} 个结果" + (" · 按角尺寸排序" if not name else
+                           " · 显示前 100 个" if matches is None and len(unique) > 100 else ""))
+        if name and (not has_match or object_key(name) in library.ambiguous):
+            self.hint.setText(library.missing(name))
+        elif not unique or exact and exact not in unique:
+            self.hint.setText("未匹配筛选条件。可放宽限制，或下载星云与星团、IC 星表。")
+        elif exact and exact == unique[0]:
             self.results.setCurrentRow(0)
 
     def load_center_default(self):
@@ -339,6 +410,7 @@ class SkyPage(QWidget):
         dialog = self.coordinate_dialog
         dialog.preview()
         if dialog.exec() and dialog.target:
+            self.query.clear()
             self.populate_results([dialog.target], coordinate=True)
             self.results.setCurrentRow(0)
             self.hint.setText(f"ICRS · {dialog.target[1]:.6f}°, {dialog.target[2]:+.6f}°")
@@ -351,12 +423,16 @@ class SkyPage(QWidget):
             self.results.clear()
             for target in targets:
                 name, ra, dec = target
-                item = QListWidgetItem(name)
+                size = apparent_size(self.atlas.library.properties.get(target, ("", 0))[1])
+                item = QListWidgetItem(f"{size}   {name}" if size else name)
                 item.setData(Qt.ItemDataRole.UserRole, target)
-                item.setToolTip(coordinates(ra, dec))
+                info = self.atlas.library.description(target)
+                item.setToolTip("\n".join(filter(None, (name, info, coordinates(ra, dec)))))
                 self.results.addItem(item)
         self.atlas.highlight(None)
         self.selected_target = None
+        if not self.goto_running:
+            self.goto_status.clear()
         self.update_actions()
         self.update_horizontal()
 
@@ -373,11 +449,15 @@ class SkyPage(QWidget):
         if self.selected_target:
             self.target_chosen.emit(self.selected_target)
 
+    def plan_count(self, count):
+        self.view_plan.setText(f"观测列表（{count}）…" if count else "观测列表…")
+
     def select_from_map(self, target):
+        self.query.clear()
         self.populate_results([target])
         with QSignalBlocker(self.results):
             self.results.setCurrentRow(0)
-        self.hint.setText("星图选中目标")
+        self.hint.setText(self.atlas.library.description(target) or "星图选中目标")
         self.selected_target = target
         self.atlas.highlight(target)
         self.update_actions()
@@ -388,6 +468,8 @@ class SkyPage(QWidget):
         mount = self.connections.in_use("mount") and self.connections.current("mount")[0]
         camera = self.connections.in_use("camera") and self.connections.current("camera")[0]
         self.use_target.setEnabled(self.selected_target is not None)
+        self.add_plan.setEnabled(self.selected_target is not None and not busy)
+        self.view_plan.setDisabled(busy)
         self.center_after_goto.setEnabled(not busy)
         center = self.center_after_goto.isChecked()
         self.goto.setText("GoTo 并居中" if center else "GoTo 赤道仪")
@@ -400,10 +482,15 @@ class SkyPage(QWidget):
             self.goto_running = False
 
     def update_horizontal(self):
-        site = site_settings(self.settings)
-        if not self.selected_target or not site["enabled"]:
+        if not self.selected_target or not self.settings.value("site/enabled", False, type=bool):
             self.horizontal.clear()
             self.horizontal.hide()
+            return
+        try:
+            site = site_settings(self.settings)
+        except ValueError as error:
+            self.horizontal.setText(str(error))
+            self.horizontal.show()
             return
         try:
             altitude, azimuth = horizontal(self.selected_target, site)
@@ -434,10 +521,13 @@ class SkyPage(QWidget):
 
     def show_default_targets(self):
         common = ("m 42", "m 31", "m 45", "ngc 7000", "ngc 2237", "b 33", *STAR_NAMES.values())
-        self.populate_results(self.targets[name] for name in common if name in self.targets)
+        self.populate_results(target for name in common if (target := self.atlas.library.exact(name)))
         self.hint.setText("常用目标")
 
     def reset(self):
         self.atlas.reset()
+        with QSignalBlocker(self.size_limit), QSignalBlocker(self.group):
+            self.size_limit.setCurrentIndex(0)
+            self.group.setCurrentIndex(0)
         self.query.clear()
-        self.show_default_targets()
+        self.find_target()

@@ -12,7 +12,7 @@ from PyQt6.QtWidgets import QCheckBox, QMessageBox, QPlainTextEdit, QWidget
 
 from .guide_camera import CAMERA_HELP, CAMERA_METHODS, GuideCameraReadout, active_ao_name, primary_guide_axes
 from .observing import rig_settings
-from .phd2 import launch_options
+from .phd2 import calibration_error, error_message, launch_options
 from .ui import ACCENT, MUTED, button, column, label, row
 
 STATE_NAMES = {"Stopped": "已停止", "Selected": "已选择导星星", "Calibrating": "正在校准",
@@ -47,6 +47,7 @@ class GuideMonitor(QObject):
         self.camera = GuideCameraReadout()
         self.unavailable_methods = set()
         self.samples = deque(maxlen=120)
+        self.saturated = False
         self.profiles = []
         self.profile = ""
         self.exposure = None
@@ -64,9 +65,13 @@ class GuideMonitor(QObject):
         self.timer.stop()
         self.socket.abort()
 
+    def clear_samples(self):
+        self.samples.clear()
+        self.saturated = False
+
     def reset(self):
         self.socket.abort()
-        self.samples.clear()
+        self.clear_samples()
         self.camera = GuideCameraReadout()
         self.version = ""
         self.profile = ""
@@ -85,6 +90,10 @@ class GuideMonitor(QObject):
         if endpoint != self.endpoint:
             self.endpoint = endpoint
             self.socket.abort()
+            if not 1 <= endpoint[1] <= 65535:
+                self.notice.emit("PHD2 端口无效，请在设备默认值中重新保存导星服务器设置")
+        if not 1 <= endpoint[1] <= 65535:
+            return
         state = self.socket.state()
         if state == QAbstractSocket.SocketState.UnconnectedState:
             self.socket.connectToHost(*endpoint)
@@ -109,7 +118,7 @@ class GuideMonitor(QObject):
         self.buffer = b""
         self.pending.clear()
         self.unavailable_methods.clear()
-        self.samples.clear()
+        self.clear_samples()
         for method in ("get_profiles", "get_profile", "get_connected", "get_app_state",
                        "get_exposure", "get_current_equipment"):
             self.send(method)
@@ -126,7 +135,7 @@ class GuideMonitor(QObject):
         self.profile = self.version = ""
         self.profiles = []
         self.exposure = None
-        self.samples.clear()
+        self.clear_samples()
         self.pending.clear()
         self.buffer = b""
         self.model.guide = (False, ())
@@ -143,17 +152,20 @@ class GuideMonitor(QObject):
 
     def clear_camera(self):
         self.camera = GuideCameraReadout()
-        self.samples.clear()
+        self.clear_samples()
         # Pending readbacks belong to the former camera or equipment profile.
         self.pending = {key: request for key, request in self.pending.items() if request[0] not in CAMERA_METHODS}
 
     def set_state(self, state):
+        if not isinstance(state, str):
+            return
         if self.settling and state in ("Guiding", "LostLock"):
             state = "Settling"
         elif state != "Settling":
             self.settling = False
         if state != self.state:
             self.camera.reset_cadence()
+            self.saturated = False
         self.state = state
 
     def network_error(self, _error):
@@ -174,7 +186,7 @@ class GuideMonitor(QObject):
                 message = json.loads(line)
                 if isinstance(message, dict):
                     self.message(message)
-            except (ValueError, TypeError, KeyError):
+            except (ValueError, TypeError, KeyError, OverflowError, RecursionError):
                 continue
         self.changed.emit()
 
@@ -194,7 +206,7 @@ class GuideMonitor(QObject):
                     self.camera.reply(method, message.get("result") if error is None else None)
                     if ((previous_binning is not None and previous_binning != self.camera.binning) or
                             (previous_scale is not None and previous_scale != self.camera.pixel_scale)):
-                        self.samples.clear()
+                        self.clear_samples()
                         self.camera.reset_cadence()
                 return
             if "error" in message:
@@ -203,13 +215,13 @@ class GuideMonitor(QObject):
             if method == "get_profiles" and isinstance(result, list):
                 self.profiles = [profile for profile in result if isinstance(profile, dict)
                                  and isinstance(profile.get("name"), str) and isinstance(profile.get("id"), int)]
-            elif method == "get_profile" and isinstance(result, dict):
+            elif method == "get_profile" and isinstance(result, dict) and isinstance(result.get("name"), str):
                 name = result.get("name", "")
                 if self.profile and self.profile != name:
                     self.clear_camera()
                 self.profile = name
             elif method == "get_connected":
-                self.devices_connected = bool(result)
+                self.devices_connected = result is True
                 details = (f"PHD2 · {STATE_NAMES.get(self.state, self.state)}",)
                 new = self.devices_connected, details
                 if self.model.guide != new:
@@ -217,7 +229,7 @@ class GuideMonitor(QObject):
                     self.model.changed.emit()
             elif method == "get_app_state" and isinstance(result, str):
                 self.set_state(result)
-            elif method == "get_exposure" and isinstance(result, (int, float)):
+            elif method == "get_exposure" and type(result) in (int, float) and isfinite(result) and result > 0:
                 self.exposure = result / 1000
             elif method == "get_current_equipment" and isinstance(result, dict):
                 if (self.equipment.get("camera") != result.get("camera")
@@ -236,7 +248,7 @@ class GuideMonitor(QObject):
         elif kind == "AppState":
             self.set_state(message.get("State", "Stopped"))
         elif kind == "StartGuiding":
-            self.samples.clear()
+            self.clear_samples()
             self.camera.reset_cadence()
             self.settling = False
             self.set_state("Guiding")
@@ -248,13 +260,22 @@ class GuideMonitor(QObject):
                 return
             ra, dec = (float(message[key]) for key in axes)
             snr = float(message.get("SNR", 0))
-            if all(isfinite(v) for v in (ra, dec, snr)) and snr > 0 and not message.get("ErrorCode"):
+            code = message.get("ErrorCode", 0)
+            if type(code) is int and code in (0, 1) and all(isfinite(v) for v in (ra, dec, snr)) and snr > 0:
                 if self.state == "LostLock":
                     self.set_state("Guiding")
                 if self.state == "Guiding":
-                    self.samples.append((ra, dec, snr))
-                    self.camera.observe_step(message)
+                    # PHD2 can still measure a clipped star. Its centroid should
+                    # not be mixed into the RMS of the subsequent clean frames.
+                    self.saturated = code == 1
+                    if self.saturated:
+                        self.samples.clear()
+                        self.camera.reset_cadence()
+                    else:
+                        self.samples.append((ra, dec, snr))
+                        self.camera.observe_step(message)
             else:
+                self.saturated = False
                 self.camera.reset_cadence()
         elif kind in ("StarLost", "LockPositionLost"):
             self.set_state("LostLock")
@@ -269,7 +290,7 @@ class GuideMonitor(QObject):
                 self.notice.emit("导星已稳定")
             else:
                 self.set_state("LostLock")
-                self.notice.emit(f"稳定失败 · {message.get('Error', '请检查导星误差')}")
+                self.notice.emit("稳定失败 · " + error_message(str(message.get("Error") or "请检查导星误差")))
         elif kind == "GuidingStopped":
             self.set_state("Stopped")
             self.notice.emit("导星已停止")
@@ -279,9 +300,13 @@ class GuideMonitor(QObject):
             self.set_state("Guiding")
         elif kind == "Alert":
             self.notice.emit(f"PHD2 · {message.get('Msg', '')}")
-        elif kind in ("CalibrationComplete", "CalibrationFailed"):
-            self.notice.emit("导星校准完成" if kind == "CalibrationComplete" else
-                            f"导星校准失败 · {message.get('Reason', '')}")
+        elif kind == "CalibrationComplete":
+            self.notice.emit("导星校准完成")
+        elif kind == "CalibrationFailed":
+            self.settling = False
+            self.set_state("LostLock")
+            self.notice.emit(calibration_error(message.get("Reason")))
+            self.send("get_app_state")
         elif kind == "ConfigurationChange":
             for method in ("get_profile", "get_profiles", "get_current_equipment", "get_exposure"):
                 self.send(method)
@@ -439,10 +464,12 @@ class GuidePanel(QWidget):
             self.equipment.setText("  |  ".join(devices))
             self.camera_info.setText(monitor.camera.description(monitor.exposure) if monitor.camera_connected()
                                      else "等待导星相机连接")
-            if monitor.samples:
+            if monitor.saturated:
+                self.metrics.setText("导星星点饱和 · 此帧不参与统计和自动调参。请缩短曝光、降低增益或改选较暗星点")
+            elif monitor.samples:
                 factor = monitor.pixel_scale or 1
-                ra = sqrt(sum(sample[0]**2 for sample in monitor.samples)/len(monitor.samples))*factor
-                dec = sqrt(sum(sample[1]**2 for sample in monitor.samples)/len(monitor.samples))*factor
+                ra = hypot(*(v[0] for v in monitor.samples)) / sqrt(len(monitor.samples)) * factor
+                dec = hypot(*(v[1] for v in monitor.samples)) / sqrt(len(monitor.samples)) * factor
                 unit = "″" if monitor.pixel_scale else " px"
                 first, second = ("相机 X", "相机 Y") if active_ao_name(monitor.equipment) else ("RA", "Dec")
                 self.metrics.setText(f"最近 {len(monitor.samples)} 帧 RMS · {first} {ra:.2f}{unit} · "

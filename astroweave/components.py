@@ -40,7 +40,10 @@ DRIVERS = (
     Driver("zwo", "ZWO ASI 相机", "indi_asi_ccd", "indi-asi", "适用于 ASI SDK 支持的深空、行星和导星相机"),
     Driver("qhy", "QHYCCD 相机", "indi_qhy_ccd", "indi-qhy", "使用 QHYCCD SDK 的相机"),
     Driver("playerone", "Player One 相机", "indi_playerone_ccd", "indi-playerone", "使用 Player One SDK 的相机"),
-    Driver("gphoto", "gPhoto 数码相机", "indi_gphoto_ccd", "indi-gphoto", "使用 libgphoto2 支持的单反和微单相机"),
+    Driver("nikon", "尼康 Nikon 单反与微单", "indi_nikon_ccd", "indi-gphoto",
+           "按机身型号探测，例如 Z 6II。和通用 gPhoto 共用安装包，启动时二选一"),
+    Driver("gphoto", "gPhoto 通用单反与微单", "indi_gphoto_ccd", "indi-gphoto",
+           "单相机兼容模式，设备名称固定为 GPhoto CCD。尼康相机优先使用 Nikon 驱动"),
     Driver("sx", "Starlight Xpress 相机", "indi_sx_ccd", "indi-sx", "Starlight Xpress 系列相机"),
     Driver("flipflat", "Flip-Flat 协议平场板", "indi_flipflat", "indi-bin", "支持 Alnitak Flip-Flat 协议的设备"),
     Driver("onstep", "OnStep / OnStepX 赤道仪", "indi_lx200_OnStep", "indi-bin", "LX200 OnStep · 串口与网络连接"),
@@ -54,7 +57,8 @@ DRIVERS = (
 SIMULATORS = ("indi_simulator_ccd", "indi_simulator_telescope", "indi_simulator_focus",
               "indi_simulator_rotator", "indi_simulator_wheel")
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
-WINDOWS_INDI_HINT = "请在「设置 → 连接与启动」填入运行 INDI 服务的主机地址和端口"
+WINDOWS_INDI_HINT = ("Windows 内置尼康 USB 直连试用功能，可在「设备 → 相机」重新探测。"
+                     "其他设备请在「设置 → 连接与启动」填入运行驱动的 INDI 主机地址和端口")
 PHD2_DOWNLOAD = "https://openphdguiding.org/downloads/"
 
 
@@ -70,11 +74,28 @@ def enabled_drivers(settings):
             and settings.value(f"drivers/{d.key}", False, type=bool)]
 
 
+def camera_scan_hint(host, drivers):
+    if host not in LOCAL_HOSTS:
+        return "请在相机所在的远端 INDI 主机上启动相机驱动，再重新探测"
+    if os.name == "nt":
+        return WINDOWS_INDI_HINT
+    if not any(d.executable.endswith("_ccd") for d in drivers):
+        return "请在「设置 → 驱动与组件」安装、勾选对应相机驱动并启动，或检查已有 INDI 主机上的驱动"
+    if any(d.key in ("nikon", "gphoto") for d in drivers):
+        return ("请先用 USB 数据线直连并打开相机，退出照片导入程序。确认没有拍摄任务后重新启动相机驱动。"
+                "通用驱动会显示为 GPhoto CCD")
+    return "请检查相机供电、USB 数据线和驱动，确认没有拍摄任务后重新启动相机驱动"
+
+
 def local_indi_command(host, port, drivers, directory):
+    if not 1 <= port <= 65535:
+        raise EquipmentError("INDI 端口无效，请先保存服务器设置")
     if os.name == "nt":
         raise EquipmentError(WINDOWS_INDI_HINT)
     if host not in LOCAL_HOSTS:
         raise EquipmentError("本机服务需要 localhost，请先配置 INDI 地址")
+    if {"indi_nikon_ccd", "indi_gphoto_ccd"} <= set(drivers):
+        raise EquipmentError("尼康与通用 gPhoto 会争用相机，请只启用一个驱动")
     names = ("indiserver", *drivers)
     paths = [program(name) for name in names]
     missing = [name for name, path in zip(names, paths) if not path]
@@ -88,8 +109,9 @@ def local_indi_command(host, port, drivers, directory):
                                f'\nexec {quote(path)} "$@"\n')
             wrapper.chmod(0o700)
             paths[index] = str(wrapper)
-    # indiserver defaults to IPv4 and requires a filesystem Unix socket path.
-    return [paths[0], "-p", str(port), "-u", str(directory / "indi.sock"), *paths[1:]]
+    # One 8192² 16-bit FITS with its header already exceeds indiserver's
+    # default 128 MiB backlog. Allow one MAX_BLOB frame with base64 overhead.
+    return [paths[0], "-p", str(port), "-u", str(directory / "indi.sock"), "-m", "256", *paths[1:]]
 
 
 def ubuntu_ppa():
@@ -325,6 +347,8 @@ class DriverOptions(QWidget):
             lines.addWidget(label(d.description, 11, MUTED))
             layout.addWidget(entry)
             self.entries[d.key] = entry
+        self.controls["nikon"].toggled.connect(lambda on: on and self.controls["gphoto"].setChecked(False))
+        self.controls["gphoto"].toggled.connect(lambda on: on and self.controls["nikon"].setChecked(False))
         self.start = button("保存并启动所选驱动", kind="primary")
         self.start.setVisible(os.name != "nt")
         self.start.clicked.connect(self.run)
@@ -343,7 +367,7 @@ class DriverOptions(QWidget):
         installed = {d.key for d in DRIVERS if program(d.executable)}
         for key, entry in self.entries.items():
             entry.setVisible(key in installed)
-        self.empty.setVisible(not installed)
+        self.empty.setVisible(os.name == "nt" or not installed)
         self.start.setEnabled(bool(installed.intersection(self.controls)) and self.model.session.operation is None)
 
     def showEvent(self, event):

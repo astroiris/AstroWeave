@@ -3,6 +3,7 @@
 import os
 from dataclasses import replace
 from pathlib import Path
+from struct import pack_into
 from tempfile import TemporaryDirectory
 import unittest
 
@@ -22,6 +23,7 @@ from astroweave.alignment import polar_error
 from astroweave.exposure import bayer_pattern, bayer_rgb, prepare_frame
 from astroweave.image_view import ImageCanvas
 from astroweave.plates import write_solved_fits
+from astroweave.video import confirmed_ser_frames
 
 
 class ImageReadoutTests(unittest.TestCase):
@@ -93,6 +95,9 @@ class ImageReadoutTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "solved.fits"
             write_solved_fits(frame, path)
+            with fits.open(path) as hdus:
+                self.assertEqual(hdus[0].verify_checksum(), 1)
+                self.assertEqual(hdus[0].verify_datasum(), 1)
             header = fits.getheader(path)
             self.assertNotIn("CD1_1", header)
             self.assertEqual(header["BAYERPAT"], old["BAYERPAT"])
@@ -100,6 +105,21 @@ class ImageReadoutTests(unittest.TestCase):
             np.testing.assert_array_equal(fits.getdata(path), pixels)
             sky = WCS(header).pixel_to_world(2, 2)
             self.assertLess(sky.separation(solution.pixel_to_world(2, 2)).arcsec, .001)
+
+
+class VideoIntegrityTests(unittest.TestCase):
+    def test_count_requires_complete_ser_data_but_not_timestamps(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "video.ser"
+            for color, depth, sample_bytes in ((0, 8, 1), (8, 12, 2), (100, 8, 3), (101, 16, 6)):
+                header = bytearray(178)
+                header[:14] = b"LUCAM-RECORDER"
+                pack_into("<6I", header, 18, color, 0, 10, 12, depth, 5)
+                size = 5 * 10 * 12 * sample_bytes
+                for length, expected in ((0, 0), (size-1, 0), (size, 5), (size+40, 5)):
+                    with self.subTest(color=color, length=length):
+                        path.write_bytes(header + bytes(length))
+                        self.assertEqual(confirmed_ser_frames(path), expected)
 
 
 class PolarAlignmentTests(unittest.TestCase):

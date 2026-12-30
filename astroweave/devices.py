@@ -11,6 +11,7 @@ from .hardware import HardwareProperties
 from .mount import MountPanel
 from .parameters import field_value, make_control, set_value
 from .presets import DEVICES, device_key, filter_presets
+from .usb_camera import is_usb
 from .ui import ACCENT, button, column, label, navigation_button, panel, row, scrollable
 
 
@@ -57,6 +58,7 @@ class DeviceControl(QWidget):
         main = column(operating, (8, 10, 8, 6), 9)
         self.tabs.addTab(operating, "设备操控")
         actions = row(spacing=7)
+        self.target_labels = {}
         parameters = {p.key: p for _, group in device.sections for p in group}
         for caption, kind in ACTIONS[device.key]:
             key = TARGETS.get(kind)
@@ -64,7 +66,8 @@ class DeviceControl(QWidget):
                 parameter = parameters[key]
                 control = make_control(parameter, parameter.default)
                 self.targets[key] = control
-                actions.addWidget(label(parameter.name))
+                self.target_labels[key] = label(parameter.name)
+                actions.addWidget(self.target_labels[key])
                 actions.addWidget(control)
             action = button(caption)
             action.clicked.connect(lambda checked=False, k=kind: self.send_action(k))
@@ -153,12 +156,16 @@ class DeviceControl(QWidget):
         connected = self.model.current(role)[0]
         ready = idle and connected and self.model.in_use(role)
         equipment = self.model.equipment.get(self.model.selections[role])
+        direct_camera = role == "camera" and is_usb(self.model.selections[role])
         for kind, action in self.actions.items():
             supported = role != "flat" or not connected or bool(equipment and kind in equipment.flat_actions)
+            supported = supported and not direct_camera
             action.setVisible(supported)
             action.setEnabled(ready and supported)
-        for control in self.targets.values():
-            control.setEnabled(idle)
+        for key, control in self.targets.items():
+            self.target_labels[key].setVisible(not direct_camera)
+            control.setVisible(not direct_camera)
+            control.setEnabled(idle and not direct_camera)
         if role == "filter":
             self.refresh_slots(equipment, ready)
         self.stop.setEnabled(self.running and not idle)
